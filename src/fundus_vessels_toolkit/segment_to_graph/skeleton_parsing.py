@@ -72,7 +72,7 @@ def segmentation_to_vgraph(
 
 def skeleton_to_vgraph(
     skeleton_map: torch.Tensor | np.ndarray,
-    vessels: Optional[torch.Tensor | np.ndarray | FundusData] = None,
+    vessels: torch.Tensor | np.ndarray | FundusData | None = None,
     fix_hollow=True,
     clean_branches_tips=20,
     clean_terminal_branches_tips=15,
@@ -183,7 +183,7 @@ def skeleton_to_vgraph(
 @autocast_torch
 def parse_skeleton(
     skeleton_map: torch.Tensor,
-    segmentation_map: Optional[torch.Tensor] = None,
+    segmentation_map: torch.Tensor | None = None,
     clean_branches_tips=20,
     clean_terminal_branches_tips=10,
     min_terminal_branch_length=3,

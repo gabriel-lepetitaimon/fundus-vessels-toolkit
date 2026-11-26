@@ -1,17 +1,17 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
-from typing import Literal, Optional, Self, TypeGuard, overload
+from typing import Literal, Self, TypeGuard, overload
 
 import numpy as np
 import numpy.typing as npt
 import torch
+from glakit.geometry import IntRect, Point, as_int_points
 from torch import Tensor
 from torch_geometric.data import Data as PygData
 from torch_geometric.typing import OptTensor
 
 from fundus_toolkits import FundusData
-from fundus_toolkits.utils.geometric import Point, Rect
 
 from ...segment_to_graph.geometry_parsing import populate_tangent
 from ...segment_to_graph.vbranch_digraph import (
@@ -122,15 +122,15 @@ class BranchDigraphData(PygData):
         branch_root_candidates: Tensor = None,  # type: ignore
         edge_index: Tensor = None,  # type: ignore
         edge_dir: Tensor = None,  # type: ignore
-        branch_tip_pos: Optional[Tensor] = None,  # type: ignore
-        branch_tip_tan: Optional[Tensor] = None,  # type: ignore
-        branch_tip_calibre: Optional[Tensor] = None,  # type: ignore
-        edge_p: Optional[Tensor] = None,
-        branch_root_p: Optional[Tensor] = None,
-        branch_fp_p: Optional[Tensor] = None,
-        branch_av_p: Optional[Tensor] = None,
-        branch_dir_p: Optional[Tensor] = None,
-        branch_subtree_idx: Optional[Tensor] = None,
+        branch_tip_pos: Tensor | None = None,  # type: ignore
+        branch_tip_tan: Tensor | None = None,  # type: ignore
+        branch_tip_calibre: Tensor | None = None,  # type: ignore
+        edge_p: Tensor | None = None,
+        branch_root_p: Tensor | None = None,
+        branch_fp_p: Tensor | None = None,
+        branch_av_p: Tensor | None = None,
+        branch_dir_p: Tensor | None = None,
+        branch_subtree_idx: Tensor | None = None,
         name: str = "",
         graph_version: str = "",
     ):
@@ -377,14 +377,14 @@ class BranchDigraphData(PygData):
         cls,
         graph: VGraph,
         fundus: FundusData | npt.NDArray,
-        gt_topology: Optional[tuple[TreeTopology, TreeTopology]] = None,
+        gt_topology: tuple[TreeTopology, TreeTopology] | None = None,
         *,
         return_digraph: Literal[False] = False,
         augment: AugmentationField = None,
-        name: Optional[str] = None,
-        graph_version: Optional[str] = None,
-        od_center: Optional[Point] = None,
-        mac_center: Optional[Point] = None,
+        name: str | None = None,
+        graph_version: str | None = None,
+        od_center: Point | None = None,
+        mac_center: Point | None = None,
         clear_geometric_data: bool = False,
     ) -> Self: ...
     @overload
@@ -393,14 +393,14 @@ class BranchDigraphData(PygData):
         cls,
         graph: VGraph,
         fundus: FundusData | npt.NDArray,
-        gt_topology: Optional[tuple[TreeTopology, TreeTopology]] = None,
+        gt_topology: tuple[TreeTopology, TreeTopology] | None = None,
         *,
         return_digraph: Literal[True],
         augment: AugmentationField = None,
-        name: Optional[str] = None,
-        graph_version: Optional[str] = None,
-        od_center: Optional[Point] = None,
-        mac_center: Optional[Point] = None,
+        name: str | None = None,
+        graph_version: str | None = None,
+        od_center: Point | None = None,
+        mac_center: Point | None = None,
         clear_geometric_data: bool = False,
     ) -> tuple[Self, VBranchDigraph]: ...
     @classmethod
@@ -408,14 +408,14 @@ class BranchDigraphData(PygData):
         cls,
         graph: VGraph,
         fundus: FundusData | npt.NDArray,
-        gt_topology: Optional[tuple[TreeTopology, TreeTopology]] = None,
+        gt_topology: tuple[TreeTopology, TreeTopology] | None = None,
         *,
         return_digraph: bool = False,
         augment: AugmentationField = None,
-        name: Optional[str] = None,
-        graph_version: Optional[str] = None,
-        od_center: Optional[Point] = None,
-        mac_center: Optional[Point] = None,
+        name: str | None = None,
+        graph_version: str | None = None,
+        od_center: Point | None = None,
+        mac_center: Point | None = None,
         clear_geometric_data: bool = False,
     ) -> Self | tuple[Self, VBranchDigraph]:
         """Alternative constructor to create a BranchDigraphData from a VGraph and a fundus image. Note that this method will not be able to fill all the fields of the data, especially those related to the ground truth probabilities and the branch curves, which are not stored in the VGraph."""  # noqa: E501
@@ -452,7 +452,7 @@ class BranchDigraphData(PygData):
                 fundus_shape = (fundus_img.shape[1], fundus_img.shape[2])
 
                 if od_center is None:
-                    od_center = Point.from_tuple(fundus_shape) // 2
+                    od_center = Point(fundus_shape) // 2
                     if mac_center is None:
                         mac_center = Point(
                             fundus_shape[0] // 2, fundus_shape[1]
@@ -485,9 +485,9 @@ class BranchDigraphData(PygData):
                         fundus_img, _ = t.warp(fundus_img.transpose((1, 2, 0)), warped_domain="same")
                         fundus_img = fundus_img.transpose((2, 0, 1))
                     with p_aug.sub("transform OD and macula centers"):
-                        od_yx, mac_yx = t.transform(np.array([od_center, mac_center]))
+                        od_yx, mac_yx = t.transform([od_center, mac_center])
             else:
-                od_yx, mac_yx = od_center.numpy(), mac_center.numpy()
+                od_yx, mac_yx = od_center, mac_center
             with p.sub("recompute tangents"):
                 populate_tangent(branch_digraph.graph, tips=True, inplace=True)
 
@@ -504,8 +504,8 @@ class BranchDigraphData(PygData):
     @overload
     def to_digraph(self, *, graph: bool = False, gt_proba: Literal[True]) -> _VBranchDigraphWithAVProba: ...
     @overload
-    def to_digraph(self, *, graph: bool = False, gt_proba: Optional[Literal[False]] = None) -> VBranchDigraph: ...
-    def to_digraph(self, *, graph: bool = False, gt_proba: Optional[bool] = None) -> VBranchDigraph:
+    def to_digraph(self, *, graph: bool = False, gt_proba: Literal[False] | None = None) -> VBranchDigraph: ...
+    def to_digraph(self, *, graph: bool = False, gt_proba: bool | None = None) -> VBranchDigraph:
         """Convert the data back to a VBranchDigraph.
 
         Parameters
@@ -524,11 +524,11 @@ class BranchDigraphData(PygData):
         if graph:
             geodata = VGeometricData(
                 nodes_coord=self.vnode_coord.numpy(force=True),
-                branches_curve=[curve.numpy(force=True) for curve in self.branch_curves],
-                domain=Rect.from_size(self.img.shape[-2:]),  # type: ignore
+                branches_curve=[as_int_points(curve.numpy(force=True)) for curve in self.branch_curves],
+                domain=IntRect.from_size(self.img.shape[-2:]),  # type: ignore
             )
             digraph.graph = VGraph(
-                branch_list=self.branch_nodes.numpy(force=True), geometric_data=geodata, check_integrity=False
+                branch_list=self.branch_nodes.numpy(force=True), geodata=geodata, check_integrity=False
             )
             report = digraph.graph.check_integrity()
             if report:
@@ -561,7 +561,7 @@ class BranchDigraphData(PygData):
         )
 
     @property
-    def line_p(self) -> Optional[Tensor]:
+    def line_p(self) -> Tensor | None:
         """Ground truth probability of each line (edge or root) being correct. For edge lines, the probability is given by the edge_p attribute of the data, while for root lines, the probability is given by the branch_root_p attribute of the target branch and tip of the root line."""  # noqa: E501
         if self.edge_p is None or self.branch_root_p is None:
             return None
@@ -604,8 +604,8 @@ class DigraphLines:
     edge_index: Tensor
     edge_dir: Tensor
     branch_nodes: Tensor
-    mask: Optional[Tensor] = None
-    whole_mask: Optional[Tensor] = None
+    mask: Tensor | None = None
+    whole_mask: Tensor | None = None
 
     @classmethod
     def from_batch(cls, batch: BranchDigraphBatch):

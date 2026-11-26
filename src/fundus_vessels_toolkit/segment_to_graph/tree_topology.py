@@ -4,16 +4,17 @@ import sys
 import warnings
 from copy import deepcopy
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, List, Literal, Optional, Self, Sequence, Tuple, overload
+from typing import TYPE_CHECKING, Any, Literal, Self, Sequence, overload
 
 import numpy as np
 import numpy.typing as npt
+from glakit.color import RGB
+from glakit.geometry import IntRect
 
 from fundus_toolkits import AVLabel, FundusData
-from fundus_toolkits.utils.geometric import Rect
 
 if TYPE_CHECKING:
-    from fundus_toolkits.utils.typing import Bool1DArray, Float1DArray, Int1DArray, IntPairArray, Tensor
+    from glakit.typing import Bool1DArray, Float1DArray, Int1DArray, IntPairArray, Tensor
 
 from ..utils.cluster import reduce_clusters
 from ..utils.data_io import load_numpy_dict, save_numpy_dict
@@ -29,7 +30,7 @@ from .graph_simplification import extend_topology, simplify_passing_nodes
 
 
 def transfer_topology(
-    src: VTree | tuple[VTree, VTree] | Tuple[TreeTopology, TreeTopology],
+    src: VTree | tuple[VTree, VTree] | tuple[TreeTopology, TreeTopology],
     dst: VGraph,
     *,
     keep_missing_branch=True,
@@ -82,8 +83,8 @@ def conform_graph_to_arborescence(
     graph: VGraph,
     branch_parents: Int1DArray,
     branch_dir: Bool1DArray,
-    fp_branch: Optional[Bool1DArray] = None,
-    av_logit: Optional[Float1DArray] = None,
+    fp_branch: Bool1DArray | None = None,
+    av_logit: Float1DArray | None = None,
     *,
     keep_missing_branch: bool = False,
     assign_av: Literal["branch", "subtree", False] = False,
@@ -96,7 +97,7 @@ def conform_graph_to_arborescence(
         An array of shape (B,) representing the parent branch of each branch in the optimal arborescence. The root branch has a parent of -1.
     branch_dir : npt.NDArray[np.bool_]
         An array of shape (B,) representing the direction of each branch in the optimal arborescence: True if the branch is oriented from its first node to its second node, False otherwise.
-    fp_branch : Optional[npt.NDArray[np.bool_]], optional
+    fp_branch : npt.NDArray[np.bool_] | None, optional
         An array of shape (B,) representing whether each branch is a false positive. If provided, it will be used to remove false positive branches from the graph and re-index the branch indices accordingly. If not provided, the method will use the ``branch_fp`` method to determine false positive branches. By default, None.
     keep_missing_branch : bool, optional
         Whether to keep missing branches in the output tree. If False (by default), missing branches will be removed from the output tree. If True, missing branches will be kept in the output tree with a parent of -1 and with their most probable direction according to ``self.branch_dir_p``.
@@ -189,8 +190,8 @@ class TreeTopology:
         branch_map: npt.NDArray[TopologicalLabel],
         rank_map: npt.NDArray[np.float32],
         fuzzy_skeleton_map: npt.NDArray[np.float16],
-        tree: Optional[VTree] = None,
-        branch_mapping: Optional[npt.NDArray[TopologicalLabel]] = None,
+        tree: VTree | None = None,
+        branch_mapping: npt.NDArray[TopologicalLabel] | None = None,
         *,
         sparse=False,
     ) -> None:
@@ -202,9 +203,9 @@ class TreeTopology:
             A 2D array where each pixel is labeled with the topological label of the branch it belongs to.
         rank_map : npt.NDArray[np.float32]
             A 2D array where each pixel contains a continuous topological rank monotonously increasing from the tree root.
-        tree : Optional[VTree], optional
+        tree : VTree | None, optional
             The vessel tree used to generate the topology, by default None
-        branch_mapping : Optional[npt.NDArray[TopologicalLabel]], optional
+        branch_mapping : npt.NDArray[TopologicalLabel] | None, optional
             An array mapping rasterized branch labels to branch IDs in the tree, by default None
         """  # noqa: E501
         assert branch_map.shape == rank_map.shape, "Branch map and topo distance map must have the same shape."
@@ -275,7 +276,7 @@ class TreeTopology:
         boundaries_field: VBranchGeoData.Key = VBranchGeoData.Fields.BOUNDARIES,
         sparse: bool = False,
         discard_tree: bool = False,
-        crop_roi: Optional[Rect] = None,
+        crop_roi: IntRect | None = None,
     ) -> tuple[Self, Self]:
         """
         Rasterize the given vessel tree into a binary mask and a distance map.
@@ -289,7 +290,7 @@ class TreeTopology:
 
         Returns
         -------
-        Tuple[TreeTopology, TreeTopology]
+        tuple[TreeTopology, TreeTopology]
             A tuple containing the artery and vein tree topologies.
         """
         art_branches, vei_branches = [], []
@@ -323,7 +324,7 @@ class TreeTopology:
         boundaries_field: VBranchGeoData.Key = VBranchGeoData.Fields.BOUNDARIES,
         sparse: bool = False,
         discard_tree: bool = False,
-        crop_roi: Optional[Rect] = None,
+        crop_roi: IntRect | None = None,
     ) -> Self:
         """
         Rasterize the given vessel tree into a binary mask and a distance map.
@@ -339,7 +340,7 @@ class TreeTopology:
 
         Returns
         -------
-        Tuple[torch.Tensor, torch.Tensor]
+        tuple[torch.Tensor, torch.Tensor]
             A tuple containing the binary mask and the distance map.
         """
         with watch("resolve compelx bifurcation"):
@@ -366,7 +367,7 @@ class TreeTopology:
                     for _ in geodata.branch_data(boundaries_field)
                 ],
                 nodes_yx=geodata.node_coord(),
-                shape=geodata.domain.shape,
+                shape=geodata.domain.to_shape(),
                 bezier_interpolate=bezier_interpolate,
                 fill_junctions=fill_junctions,
                 expand=expand_labels_by,
@@ -411,7 +412,7 @@ class TreeTopology:
     @classmethod
     def load(cls, path: str | Path, *, sparse: bool = False, tree: bool = True) -> Self:
         """Load the tree topology from a file."""
-        data = load_numpy_dict(path)
+        data = load_numpy_dict(path, legacy=True)
         return cls(
             branch_map=data["branch_map"],
             rank_map=data["rank_map"],
@@ -439,7 +440,7 @@ class TreeTopology:
         return self._branch_mapping
 
     @property
-    def shape(self) -> Tuple[int, int]:
+    def shape(self) -> tuple[int, int]:
         return self.branch_map.shape  # type: ignore
 
     def read_branch_topo(
@@ -484,7 +485,6 @@ class TreeTopology:
         main_color: str | Literal["ART", "VEI"],
     ) -> npt.NDArray[np.float64]:
         from fundus_toolkits import AVLabel
-        from fundus_toolkits.utils.color import color_jitter
 
         from ..utils.jppype import AV_COLORS
 
@@ -498,13 +498,13 @@ class TreeTopology:
         topo_img = np.zeros(img.shape, dtype=np.float64)
         if main_color in ("ART", "VEI"):
             main_color = AV_COLORS[AVLabel.ART if main_color == "ART" else AVLabel.VEI]
-        colors = iter(color_jitter(main_color, hue=0.1))
+        main_color_hsv = RGB(main_color).as_hsv()
 
         for subtree_id in np.unique(subtree_map):
             if subtree_id == -1:
                 continue
             subtree_mask = subtree_map == subtree_id
-            topo_img[subtree_mask] = next(colors) / 255.0
+            topo_img[subtree_mask] = main_color_hsv.jitter(hue=0.1).as_rgb() / 255.0
             subtree_rank_map = topo.rank_map[subtree_mask]
             alpha[subtree_mask] = 0.8 - 0.7 * (subtree_rank_map / subtree_rank_map.max())
 
@@ -521,7 +521,7 @@ class TreeTopology:
         *,
         alpha: Literal[None, "rank", "fuzzy_skeleton"] = "rank",
     ) -> npt.NDArray[np.float64]:
-        from fundus_toolkits.utils.color import colormap
+        from glakit.color import colormap
 
         img = img.image.copy() if isinstance(img, FundusData) else img.copy()
 
@@ -533,7 +533,7 @@ class TreeTopology:
         _alpha = np.zeros(topo.shape, dtype=np.float64)
         topo_img = np.zeros(img.shape, dtype=np.float64)
 
-        colors = colormap(format="rgb")
+        colors = colormap()
 
         for branch_id in np.unique(topo.branch_map):
             if branch_id == 0:
@@ -588,8 +588,8 @@ class DenseTreeTopology(TreeTopology):
         branch_map: npt.NDArray[TopologicalLabel],
         rank_map: npt.NDArray[np.float32],
         fuzzy_skeleton_map: npt.NDArray[np.float16],
-        tree: Optional[VTree] = None,
-        branch_mapping: Optional[npt.NDArray[TopologicalLabel]] = None,
+        tree: VTree | None = None,
+        branch_mapping: npt.NDArray[TopologicalLabel] | None = None,
     ) -> None:
         super().__init__(
             branch_map=branch_map,
@@ -619,8 +619,8 @@ class SparseTreeTopology(TreeTopology):
         branch_map: npt.NDArray[TopologicalLabel],
         rank_map: npt.NDArray[np.float32],
         fuzzy_skeleton_map: npt.NDArray[np.float16],
-        tree: Optional[VTree] = None,
-        branch_mapping: Optional[npt.NDArray[TopologicalLabel]] = None,
+        tree: VTree | None = None,
+        branch_mapping: npt.NDArray[TopologicalLabel] | None = None,
     ) -> None:
         super().__init__(
             branch_map=branch_map,
@@ -930,7 +930,7 @@ def read_branch_topology(
         branch_label, branch_dir, branch_plausibility, branch_lengths, tips_label, tips_rank = [_.numpy() for _ in out]
         return branch_label, branch_dir, branch_plausibility, branch_lengths, tips_label, tips_rank
 
-    domain = Rect.from_size(topology.branch_map.shape).exclude_bottom_right_edges()  # type: ignore
+    domain = IntRect.from_size(topology.branch_map.shape).exclude_bottom_right_edges()  # type: ignore
     B = graph.branch_count
     branch_dir = np.zeros(B, dtype=np.float32)
     branch_label = np.zeros(B, dtype=TopologicalLabel)
@@ -944,7 +944,7 @@ def read_branch_topology(
         curve: IntPairArray = branch.curve().astype(np.int_)
         if curve is None or len(curve) < 3:
             p0, p1 = branch.tip_coord()
-            curve = rasterize_line(p0.to_int_pair(), p1.to_int_pair())
+            curve = rasterize_line(p0, p1)
         curve = curve[domain.contains(curve)]  # type: ignore
         N = len(curve)
         if N < 3:
@@ -1154,7 +1154,7 @@ def optimal_topology(
     graph : VGraph
         The vessel graph including B branches.
 
-    topology : List[TreeTopology]
+    topology : list[TreeTopology]
         A series of ground-truth topologies (e.g. arteries and veins) to which the graph should be conformed. Each branch will be assigned to the most plausible topology, or marked as missing if it does not belong to any if them.
 
     Returns
@@ -1215,7 +1215,7 @@ def evaluate_topology(
     # === UNKNOWN BRANCHES AND BRANCH DIRECTIONS ===
     unknown_branches = np.zeros_like(branches, dtype=np.bool_)
     branches_dir = np.zeros_like(branches, dtype=np.float32)
-    domain = Rect.from_size(topo_map.shape).exclude_bottom_right_edges()  # type: ignore
+    domain = IntRect.from_size(topo_map.shape).exclude_bottom_right_edges()  # type: ignore
 
     tips_coord = domain.clip(nodes_yx[tree.branch_list.flatten()]).reshape(B, 2, 2)  # [B, (tail, head), (y,x)]
 
@@ -1319,7 +1319,7 @@ class TopologicalLabel(np.uint64):
         )
 
     @classmethod
-    def decode(cls, map: npt.NDArray[np.uint64]) -> Tuple[npt.NDArray[np.uint32], List[Self]]:
+    def decode(cls, map: npt.NDArray[np.uint64]) -> tuple[npt.NDArray[np.uint32], list[Self]]:
         """
         Decode a topological label map into its components.
         """
@@ -1383,15 +1383,15 @@ class TopologicalLabel(np.uint64):
 
     @classmethod
     @overload
-    def decode_branching_pattern(cls, label: Self | np.uint64, *, max_rank: Optional[int] = None) -> np.uint64: ...
+    def decode_branching_pattern(cls, label: Self | np.uint64, *, max_rank: int | None = None) -> np.uint64: ...
     @classmethod
     @overload
     def decode_branching_pattern(
-        cls, label: npt.NDArray[np.uint64], *, max_rank: Optional[int] = None
+        cls, label: npt.NDArray[np.uint64], *, max_rank: int | None = None
     ) -> npt.NDArray[np.uint64]: ...
     @classmethod
     def decode_branching_pattern(
-        cls, label: Self | np.uint64 | npt.NDArray[np.uint64], *, max_rank: Optional[int] = None
+        cls, label: Self | np.uint64 | npt.NDArray[np.uint64], *, max_rank: int | None = None
     ) -> np.uint64 | npt.NDArray[np.uint64]:
         """
         Decode the branching patterns from a topological label map.
@@ -1592,7 +1592,7 @@ class TopologicalLabel(np.uint64):
         end_d: npt.NDArray[np.float64] | None = None,
         *,
         strict: bool | Literal["start", "end"] = True,
-        strict_d: Optional[bool | Literal["start", "end"]] = None,
+        strict_d: bool | Literal["start", "end"] | None = None,
     ) -> npt.NDArray[np.bool_]:
         """
         Check if each label in `point` is between the corresponding labels in `start` and `end`.

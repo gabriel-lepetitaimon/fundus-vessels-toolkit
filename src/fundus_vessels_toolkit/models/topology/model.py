@@ -861,14 +861,14 @@ class BranchFeaturesEfficientNetV2S(torch.nn.Module):
 # === GCN Models === #
 ######################
 class Gatv2GCN(torch.nn.Module):
-    def __init__(self, n_in: int = 512, n_out: int = 1024, edge_attr_dim: Optional[int] = None):
+    def __init__(self, n_in: int = 512, n_out: int = 1024, edge_attr_dim: int | None = None):
         super().__init__()
         self.n_in = n_in
         self.n_out = n_out
 
         @dataclass(frozen=True)
         class GATv2Opt:
-            edge_dim: Optional[int] = edge_attr_dim
+            edge_dim: int | None = edge_attr_dim
             residual: bool = True
             add_self_loops: bool = True
             fill_value: float | Tensor | str = torch.ones(7)

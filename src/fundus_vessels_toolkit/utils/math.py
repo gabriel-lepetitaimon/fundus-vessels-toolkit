@@ -3,9 +3,9 @@ from typing import Dict, Literal, Tuple, overload
 
 import numpy as np
 import numpy.typing as npt
+from glakit.geometry import PointArray, PointArrayLike, as_points
+from glakit.typing import Float3DArray, IntPairArray
 from scipy.special import expit
-
-from fundus_toolkits.utils.typing import Float2DArray, Float3DArray, IntPairArray, PointArray, PointArrayLike, as_points
 
 
 def curve_length(curve: PointArray | IntPairArray) -> float:

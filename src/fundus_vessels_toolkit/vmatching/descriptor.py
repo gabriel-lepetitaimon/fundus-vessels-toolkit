@@ -1,10 +1,9 @@
 from dataclasses import dataclass
-from typing import Optional, Protocol, Tuple
+from typing import Protocol, Tuple
 
 import numpy as np
-
-from fundus_toolkits.utils.geometric import Point
-from fundus_toolkits.utils.typing import (
+from glakit.geometry import Point
+from glakit.typing import (
     Float1DArray,
     Float2DArray,
     FloatPairArray,
@@ -13,11 +12,11 @@ from fundus_toolkits.utils.typing import (
     Indices,
     Int1DArray,
 )
-from fundus_vessels_toolkit.vascular_data_objects.fundus_data import AVLabel
-from fundus_vessels_toolkit.vascular_data_objects.vtree import VTree
+
+from fundus_toolkits import AVLabel
 
 from ..utils.bezier import BezierCubic, BSpline
-from ..vascular_data_objects import VBranchGeoData, VGraph
+from ..vascular_data_objects import VBranchGeoData, VGraph, VTree
 
 
 class NodeFeaturesCallback(Protocol):
@@ -91,7 +90,7 @@ class JunctionAdjacentBranchDescriptor:
 
 def junction_adjacent_branches_descriptor(
     vgraph: VGraph,
-    junctions_id: Optional[np.ndarray] = None,  # noqa: F821
+    junctions_id: np.ndarray | None = None,  # noqa: F821
     *,
     geometric_data_id: int = 0,
     bspline_name=VBranchGeoData.Fields.BSPLINE,
@@ -205,11 +204,11 @@ def tree_node_histogram(
     tree: VTree,
     nodes: Indices,
     *,
-    landmark_nodes: Optional[Indices] = None,
+    landmark_nodes: Indices | None = None,
     r_bins: int = 5,
     r_max: float = 250,
     theta_bins: int = 8,
-    split_av: Optional[bool] = None,
+    split_av: bool | None = None,
 ) -> Float2DArray:
     """Compute a histogram of the branch directions at a node in the tree.
 
@@ -221,7 +220,7 @@ def tree_node_histogram(
     nodes : Indices
         The indices of the nodes to compute the histogram for as a vector of shape (N,).
 
-    landmark_nodes : Optional[Indices], optional
+    landmark_nodes : Indices | None, optional
         The indices of the landmark nodes to compute the histogram with respect to as a vector of shape (N,). If None, use ``nodes`` as landmark nodes. By default None.
 
     Returns

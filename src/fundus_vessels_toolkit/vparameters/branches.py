@@ -3,16 +3,16 @@ from typing import Callable, Dict, List, Literal, Optional
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
+from glakit.typing import Bool2DArrayLike
 
 from fundus_toolkits import FundusData
-from fundus_toolkits.utils.typing import Bool2DArrayLike
 
 from ..utils.bezier import BSpline
 from ..utils.math import quantified_roots
 from ..vascular_data_objects import VBranchGeoData, VGeometricData, VGraph
 
 
-def parametrize_branches(vgraph: VGraph, fundus_data: Optional[FundusData] = None) -> pd.DataFrame:
+def parametrize_branches(vgraph: VGraph, fundus_data: FundusData | None = None) -> pd.DataFrame:
     """Extract parameters and biomarkers from the branches of a VGraph.
 
     The parameters extracted are:
@@ -28,7 +28,7 @@ def parametrize_branches(vgraph: VGraph, fundus_data: Optional[FundusData] = Non
     vgraph : VGraph
         The VGraph to analyze.
 
-    fundus_data : Optional[FundusData], optional
+    fundus_data : FundusData | None, optional
         The fundus data associated with the VGraph, by default None.
         If provided, the distance to the optic disc and macula, and the normalized coordinates of the bifurcations
         are computed.
@@ -147,7 +147,7 @@ TORTUOSITY_KEYS = ["τHart", "τGrisan", "τTrucco", "n_curvatures_roots"]
 def branch_tortuosity(
     curve: npt.NDArray[np.float64],
     curvature: npt.NDArray[np.float64],
-    curvature_roots: Optional[npt.NDArray[np.int_]] = None,
+    curvature_roots: npt.NDArray[np.int_] | None = None,
     as_dict=True,
 ) -> Dict[str, float] | List[float]:
     """Compute the tortuosity of a branch.
@@ -251,7 +251,7 @@ def aggregate_branch_attributes(
     branch_ids = []
     for branch in vgraph.branches():
         if is_in_mask is not None:
-            curve = branch.curve(geodata=geodata)
+            curve = branch.curve()
             curve_mask = is_in_mask(curve)
             if not np.any(curve_mask):
                 continue

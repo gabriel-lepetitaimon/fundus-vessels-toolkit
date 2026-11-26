@@ -5,16 +5,16 @@ from functools import reduce
 from operator import ior
 from pathlib import Path
 from types import EllipsisType
-from typing import Literal, Optional, Tuple, overload
+from typing import Literal, Tuple, overload
 
 import numpy as np
 import numpy.typing as npt
 import torch
-from skimage.morphology import binary_erosion, disk
+from glakit.geometry import IntPoint, Point
+from skimage.morphology import disk
+from skimage.morphology.binary import binary_erosion
 
 from fundus_toolkits import AVLabel, FundusData
-from fundus_toolkits.utils.geometric import Point
-from fundus_toolkits.utils.safe_import import import_cv2
 from fundus_vessels_toolkit.utils.profiling import watch
 
 from ..segment_to_graph.av_tree_parsing import assign_av_label, assign_av_label_centerline
@@ -35,7 +35,7 @@ class AVSegToTreeBase(metaclass=ABCMeta):
     @abstractmethod
     def __call__(
         self,
-        fundus: Optional[FundusData] = None,
+        fundus: FundusData | None = None,
         /,
         *,
         av: npt.NDArray[np.uint8] | torch.Tensor | str | Path | EllipsisType = ...,
@@ -66,7 +66,7 @@ class AVSegToTreeBase(metaclass=ABCMeta):
     @abstractmethod
     def to_vgraph(
         self,
-        fundus: Optional[FundusData] = None,
+        fundus: FundusData | None = None,
         /,
         *,
         av: npt.NDArray[np.uint8] | torch.Tensor | str | Path | EllipsisType = ...,
@@ -97,9 +97,9 @@ MINIMAL_FUNDUS_SEG_TO_GRAPH = SegToGraph(
 class AVSegToTree(AVSegToTreeBase):
     def __init__(
         self,
-        segToGraph: Optional[SegToGraph] = None,
+        segToGraph: SegToGraph | None = None,
         mask_optic_disc: bool = True,
-        vessel_closing_size: Optional[int] = None,
+        vessel_closing_size: int | None = None,
     ):
         """
 
@@ -109,7 +109,7 @@ class AVSegToTree(AVSegToTreeBase):
             The SegToGraph instance to use for the segmentation to graph step.
         mask_optic_disc: bool
             If True, mask the optic disc in the input image.
-        vessel_closing_size: Optional[int]
+        vessel_closing_size: int | None
             The size of the structuring element used for vessel closing.
         """
 
@@ -119,7 +119,7 @@ class AVSegToTree(AVSegToTreeBase):
 
     def __call__(
         self,
-        fundus: Optional[FundusData] = None,
+        fundus: FundusData | None = None,
         /,
         *,
         av: npt.NDArray[np.uint8] | torch.Tensor | str | Path | EllipsisType = ...,
@@ -239,7 +239,7 @@ class AVSegToTree(AVSegToTreeBase):
     ):
         fundus = self.prepare_data(fundus, av=av, od=od)
         if self.mask_optic_disc and fundus.has_od:
-            cv2 = import_cv2()
+            from glakit.safe_import import cv2
 
             mask = cv2.distanceTransform(fundus.od.astype(np.uint8), cv2.DIST_L2, 5) < 0.2 * fundus.od_diameter
         else:
@@ -262,9 +262,9 @@ class AVSegToTree(AVSegToTreeBase):
 class GNNAVSegToTree(AVSegToTree):
     def __init__(
         self,
-        segToGraph: Optional[SegToGraph] = None,
+        segToGraph: SegToGraph | None = None,
         mask_optic_disc: bool = True,
-        vessel_closing_size: Optional[int] = None,
+        vessel_closing_size: int | None = None,
     ):
         """
 
@@ -302,7 +302,7 @@ class GNNAVSegToTree(AVSegToTree):
     @overload
     def __call__(
         self,
-        fundus: Optional[FundusData] = None,
+        fundus: FundusData | None = None,
         /,
         *,
         av: npt.NDArray[np.uint8] | torch.Tensor | str | Path | EllipsisType = ...,
@@ -313,7 +313,7 @@ class GNNAVSegToTree(AVSegToTree):
     @overload
     def __call__(
         self,
-        fundus: Optional[FundusData] = None,
+        fundus: FundusData | None = None,
         /,
         *,
         av: npt.NDArray[np.uint8] | torch.Tensor | str | Path | EllipsisType = ...,
@@ -323,7 +323,7 @@ class GNNAVSegToTree(AVSegToTree):
     ) -> VTree: ...
     def __call__(
         self,
-        fundus: Optional[FundusData] = None,
+        fundus: FundusData | None = None,
         /,
         *,
         av: npt.NDArray[np.uint8] | torch.Tensor | str | Path | EllipsisType = ...,
@@ -429,11 +429,10 @@ class GNNAVSegToTree(AVSegToTree):
 
         # Delete branch with BOTH label in the vein graph and merge graphes
         with watch("Merge graphs and deduplicate branches"):
-            a_branch_midpoints = a_graph.geometric_data().branch_midpoint()
-            a_branch_yx = np.array([p.numpy() for p in a_branch_midpoints])
+            a_branch_yx = a_graph.geometric_data().branch_midpoint()
 
-            def closest_art(yx: Point) -> VGraphBranch | None:
-                dist = np.linalg.norm(a_branch_yx - yx.numpy(), axis=1)
+            def closest_art(yx: IntPoint) -> VGraphBranch | None:
+                dist = yx.distance(a_branch_yx)
                 closest_id = int(np.argmin(dist))
                 return a_graph.branch(closest_id) if dist[closest_id] < max_calibre else None
 
@@ -522,9 +521,9 @@ FUNDUS_SEG_TO_GRAPH = SegToGraph(
 class NaiveAVSegToTree(AVSegToTreeBase):
     def __init__(
         self,
-        segToGraph: Optional[SegToGraph] = None,
+        segToGraph: SegToGraph | None = None,
         mask_optic_disc: bool = True,
-        vessel_closing_size: Optional[int] = None,
+        vessel_closing_size: int | None = None,
     ):
         """
 
@@ -538,7 +537,7 @@ class NaiveAVSegToTree(AVSegToTreeBase):
 
     def __call__(
         self,
-        fundus: Optional[FundusData] = None,
+        fundus: FundusData | None = None,
         /,
         *,
         av: npt.NDArray[np.uint8] | torch.Tensor | str | Path | EllipsisType = ...,
@@ -578,11 +577,11 @@ class NaiveAVSegToTree(AVSegToTreeBase):
         self,
         skeleton: npt.NDArray | torch.Tensor,
         vessels: npt.NDArray | torch.Tensor | FundusData,
-        artery: Optional[bool] = None,
-        vein: Optional[bool] = None,
-        unknown: Optional[bool] = None,
-        simplify: Optional[bool] = True,
-        populate_geometry: Optional[bool] = True,
+        artery: bool | None = None,
+        vein: bool | None = None,
+        unknown: bool | None = None,
+        simplify: bool | None = True,
+        populate_geometry: bool | None = True,
     ) -> VGraph:
         avlabel = AVLabel.select_label(artery=artery, vein=vein, unknown=unknown)
 
@@ -609,12 +608,12 @@ class NaiveAVSegToTree(AVSegToTreeBase):
     # --- Utility methods ---
     def to_vgraph(
         self,
-        fundus: Optional[FundusData] = None,
+        fundus: FundusData | None = None,
         /,
         *,
         av: npt.NDArray[np.uint8] | torch.Tensor | str | Path | EllipsisType = ...,
         od: npt.NDArray[np.bool_] | torch.Tensor | str | Path | EllipsisType = ...,
-        simplify: Optional[bool] = None,
+        simplify: bool | None = None,
     ) -> Tuple[VGraph, VGraph]:
         fundus = self.prepare_data(fundus, av=av, od=od)
         av = fundus.av.copy()

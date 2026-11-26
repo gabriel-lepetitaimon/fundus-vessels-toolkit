@@ -1,13 +1,13 @@
 import warnings
-from typing import Dict, List, Literal, NamedTuple, Optional, Tuple, overload
+from typing import Dict, List, Literal, NamedTuple, Tuple, overload
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
+from glakit.geometry import Point, PointArrayLike, as_point, as_points
+from glakit.typing import FloatPair
 
 from fundus_toolkits import FundusData
-from fundus_toolkits.utils.geometric import Point
-from fundus_toolkits.utils.typing import FloatPair
 
 from ..utils.graph.measures import extract_bifurcations_parameters as extract_bifurcations_parameters
 from ..utils.math import intercept_segment_norm_dist, modulo_pi
@@ -77,9 +77,9 @@ def parametrize_bifurcations(
     *,
     calibre_tip=VBranchGeoData.Fields.TIPS_CALIBRE,
     tangent_tip=VBranchGeoData.Fields.TIPS_TANGENT,
-    strahler_field: Optional[str] = "strahler",
-    branch_rank_field: Optional[str] = "rank",
-    fundus_data: Optional[FundusData] = None,
+    strahler_field: str | None = "strahler",
+    branch_rank_field: str | None = "rank",
+    fundus_data: FundusData | None = None,
 ) -> pd.DataFrame:
     """Extract parameters and biomarkers from the bifurcations of a VTree.
 
@@ -130,8 +130,8 @@ def parametrize_bifurcations(
 
     derive_tips_geometry_from_curve_geometry(vtree, tangent=True, calibre=True, inplace=True)
 
-    gdata = vtree.geometric_data()
-    nodes_yx = gdata.node_coord()
+    geodata = vtree.geodata
+    nodes_yx = geodata.node_coord()
     bifurcations = []
     bifurcations_yx = []
 
@@ -145,7 +145,7 @@ def parametrize_bifurcations(
 
     for branch in vtree.walk_branches():
         if branch_rank_field is not None:
-            branch_rank = branch.attr[branch_rank_field]
+            branch_rank = int(branch.attr[branch_rank_field])
             branch.head_node().attr[branch_rank_field] = branch_rank
 
         n_successors = branch.n_successors
@@ -155,26 +155,23 @@ def parametrize_bifurcations(
             continue
 
         # === Get the calibres and tangents data for this branch ===
-        head_data = branch.head_tip_geodata([calibre_tip, tangent_tip], geodata=gdata)
-        head_tangent = -head_data.get(tangent_tip, np.zeros(2, dtype=float))
-        head_calibre = head_data.get(calibre_tip, np.nan)
+        head_tangent = as_point(branch.head_tip_geodata(tangent_tip))
+        head_calibre = float(branch.head_tip_geodata(calibre_tip))
 
         if np.isnan(head_tangent).any() or np.sum(head_tangent) == 0:
-            head_tangent = np.diff(gdata.node_coord(list(branch.directed_node_ids)), axis=0)[0]
-            head_tangent /= np.linalg.norm(head_tangent)
+            head_tangent = np.diff(geodata.node_coord(list(branch.directed_node_ids)), axis=0)[0]
+            head_tangent = head_tangent.normalized()
 
         # === Get the calibres and tangents data for its successors ===
-        successors_data = branch.successors_tip_geodata([calibre_tip, tangent_tip], geodata=gdata)
         tertiary_branches = list(branch.successors())
-        tertiary_calibres = list(successors_data[calibre_tip])
-        tertiary_tangents = list(successors_data[tangent_tip])
+        tertiary_tangents = [as_point(_) for _ in branch.successors_tip_geodata(calibre_tip)]
+        tertiary_calibres = [float(_) for _ in branch.successors_tip_geodata(tangent_tip)]
 
         for i, ter_branch in enumerate(tertiary_branches):
             if np.isnan(tertiary_tangents[i]).any() or np.sum(tertiary_tangents[i]) == 0:
                 # If the tangent is not available, fallback to the difference of nodes coordinates
-                tertiary_tangents[i] = np.diff(gdata.node_coord(list(ter_branch.directed_node_ids)), axis=0)[0]
-                if (tertiary_tangents[i] != 0).any():
-                    tertiary_tangents[i] /= np.linalg.norm(tertiary_tangents[i])
+                t = np.diff(geodata.node_coord(list(ter_branch.directed_node_ids)), axis=0)[0]
+                tertiary_tangents[i] = t.normalized()
 
         # === Select the secondary branch (main successor) ===
         second_branch_i = 0
@@ -207,15 +204,15 @@ def parametrize_bifurcations(
         # === Compute secondary branch parameters ===
         d0 = head_calibre
         d1 = secondary_calibre
-        α0 = np.arctan2(*head_tangent)
-        α1 = np.arctan2(*secondary_tangent)
+        α0 = head_tangent.angle
+        α1 = secondary_tangent.angle
         θ1 = np.rad2deg(modulo_pi(α1 - α0))
 
         # === For each bifurcation at this node compute parameters ===
         for tertiary_branch, tertiary_tangent, tertiary_calibre in zip(
             tertiary_branches, tertiary_tangents, tertiary_calibres, strict=True
         ):
-            α2 = np.arctan2(*tertiary_tangent)
+            α2 = tertiary_tangent.angle
             d2 = tertiary_calibre
             θ2 = np.rad2deg(modulo_pi(α2 - α0))
             if abs(θ1) > abs(θ2):
@@ -224,9 +221,9 @@ def parametrize_bifurcations(
                 thetas = (-θ1, θ2) if θ2 > 0 else (θ1, -θ2)
             infos = [branch.head_id, branch.id, secondary_branch.id, tertiary_branch.id]
             if strahler_field is not None:
-                infos.append(branch.attr[strahler_field])
+                infos.append(int(branch.attr[strahler_field]))
             if branch_rank_field is not None:
-                infos.append(branch_rank)
+                infos.append(int(branch_rank))
             params = [d0, d1, d2, *thetas]
             bifurcations_yx.append(nodes_yx[branch.head_id])
             biomarkers = bifurcations_biomarkers(*params, as_dict=False)
@@ -273,10 +270,10 @@ def parametrize_bifurcations(
 
 def split_complex_bifurcations(
     vtree: VTree,
-    topo_field: Optional[str] = None,
+    topo_field: str | None = None,
     *,
     extend_parent_labels: bool = False,
-    geodata: Optional[VGeometricData | int] = None,
+    geodata: VGeometricData | int | None = None,
     calibre_tip=VBranchGeoData.Fields.TIPS_CALIBRE,
     tangent_tip=VBranchGeoData.Fields.TIPS_TANGENT,
     inplace: bool = False,
@@ -325,11 +322,10 @@ def split_complex_bifurcations(
             return
 
         # === ..., otherwise, get the calibres and tangents data for this branch head ===
-        head_tangent = -branch.head_tip_geodata(tangent_tip, geodata=gdata)
+        head_tangent = -branch.head_tip_geodata(tangent_tip)
 
         if np.isnan(head_tangent).any() or np.sum(head_tangent) == 0:
-            head_tangent = np.diff(gdata.node_coord(branch.directed_node_ids), axis=0)[0]
-            head_tangent /= np.linalg.norm(head_tangent)
+            head_tangent = np.diff(gdata.node_coord(branch.directed_node_ids), axis=0)[0].normalized()
 
         # === Get the calibres and tangents data for its successor tails ===
         class Successor(NamedTuple):
@@ -342,8 +338,8 @@ def split_complex_bifurcations(
             def branch(self) -> VTree.Branch:
                 return vtree.branch(self.branch_id)
 
-        successors_calibres = branch.successors_tip_geodata(calibre_tip, geodata=gdata)
-        successors_tangents = branch.successors_tip_geodata(tangent_tip, geodata=gdata)
+        successors_calibres = branch.successors_tip_geodata(calibre_tip)
+        successors_tangents = branch.successors_tip_geodata(tangent_tip)
         successors = [
             Successor(branch_id=b, calibre=c, tangent=t)
             for b, c, t in zip(branch.successors_ids, successors_calibres, successors_tangents, strict=True)
@@ -380,8 +376,8 @@ def split_complex_bifurcations(
             if len(successors) < 2:
                 return
             main1, main2 = successors.pop(0), successors.pop(0)
-            tail1, tail2 = main1.branch.tail_tip_coord().numpy(), main2.branch.tail_tip_coord().numpy()
-            parent_head = vtree.branch(parent_id).head_tip_coord().numpy()
+            tail1, tail2 = main1.branch.tail_tip_coord(), main2.branch.tail_tip_coord()
+            parent_head = vtree.branch(parent_id).head_tip_coord()
             main2_tan = main2.tangent
             u = np.clip(intercept_segment_norm_dist(parent_head, tail1, tail2, tail2 - main2_tan)[0, 0, 0], 0.1, 0.75)
             bifurcation12 = parent_head + u * (tail1 - parent_head)
@@ -396,7 +392,7 @@ def split_complex_bifurcations(
                 #   - [head, tail1] -> bifurcating after main1 and main2, off from main1
                 #   - [head, tail2] -> bifurcation after main1 and main2, off from main2
                 for succ in successors:
-                    tail = succ.branch.tail_tip_coord().numpy()
+                    tail = succ.branch.tail_tip_coord()
                     tan = succ.tangent
                     u0 = intercept_segment_norm_dist(parent_head, bifurcation12, tail, tail - tan)[0, 0, 0]
                     if u0 <= 1:
@@ -489,9 +485,9 @@ def split_complex_bifurcations(
 
 def reorder_branch_by_bifurcations(
     vtree: VTree,
-    rank_field: Optional[str] = None,
+    rank_field: str | None = None,
     *,
-    geodata: Optional[VGeometricData | int] = None,
+    geodata: VGeometricData | int | None = None,
     calibre_tip=VBranchGeoData.Fields.TIPS_CALIBRE,
     tangent_tip=VBranchGeoData.Fields.TIPS_TANGENT,
     apply_branch_reordering: bool = True,
@@ -507,7 +503,7 @@ def reorder_branch_by_bifurcations(
     from ..segment_to_graph.geometry_parsing import derive_tips_geometry_from_curve_geometry
 
     derive_tips_geometry_from_curve_geometry(vtree, tangent=True, calibre=True, inplace=True)
-    gdata = vtree.geometric_data(geodata)
+    geodata = vtree.geometric_data(geodata)
     branch_lookup = np.arange(vtree.branch_count, dtype=np.int_)
 
     if rank_field is not None and rank_field not in vtree.branch_attr:
@@ -529,10 +525,10 @@ def reorder_branch_by_bifurcations(
             return
 
         # === ..., otherwise, get the calibres and tangents data for this branch head ===
-        head_tangent = -branch.head_tip_geodata(tangent_tip, geodata=gdata)
+        head_tangent = -branch.head_tip_geodata(tangent_tip)
 
         if np.isnan(head_tangent).any() or np.sum(head_tangent) == 0:
-            head_tangent = np.diff(gdata.node_coord(branch.directed_node_ids), axis=0)[0]
+            head_tangent = np.diff(geodata.node_coord(branch.directed_node_ids), axis=0)[0]
             head_tangent /= np.linalg.norm(head_tangent)
 
         # === Get the calibres and tangents data for its successor tails ===
@@ -541,8 +537,8 @@ def reorder_branch_by_bifurcations(
             calibre: npt.NDArray[np.int_]
             tangent: npt.NDArray[np.int_]
 
-        successors_calibres = branch.successors_tip_geodata(calibre_tip, geodata=gdata)
-        successors_tangents = branch.successors_tip_geodata(tangent_tip, geodata=gdata)
+        successors_calibres = branch.successors_tip_geodata(calibre_tip)
+        successors_tangents = branch.successors_tip_geodata(tangent_tip)
         successors = [
             Successors(branch=b, calibre=c, tangent=t)
             for b, c, t in zip(branch.successors(), successors_calibres, successors_tangents, strict=True)
@@ -551,7 +547,7 @@ def reorder_branch_by_bifurcations(
         for succ_id in successors:
             if np.isnan(succ_id.tangent).any() or np.sum(succ_id.tangent) == 0:
                 # If the tangent is not available, fallback to the difference of nodes coordinates
-                succ_id.tangent[:] = np.diff(gdata.node_coord(succ_id.branch.directed_node_ids), axis=0)[0]
+                succ_id.tangent[:] = np.diff(geodata.node_coord(succ_id.branch.directed_node_ids), axis=0)[0]
                 if (succ_id.tangent != 0).any():
                     succ_id.tangent[:] /= np.linalg.norm(succ_id.tangent)
 
@@ -615,7 +611,7 @@ def assign_strahler_number(vtree: VTree, field: str = "strahler") -> VTree:
     reverse_depth_order = np.array(list(vtree.walk_branch_ids(traversal="dfs")), dtype=int)[::-1]
     for branch in vtree.branches(reverse_depth_order):
         if branch.has_successors:
-            strahlers = sorted([s.attr[field] for s in branch.successors()], reverse=True)
+            strahlers = sorted([int(s.attr[field]) for s in branch.successors()], reverse=True)
             if len(strahlers) == 1 or strahlers[0] != strahlers[-1]:
                 branch.attr[field] = strahlers[0]
             else:
@@ -626,14 +622,14 @@ def assign_strahler_number(vtree: VTree, field: str = "strahler") -> VTree:
 
 
 def node_normalized_coordinates(
-    yx: npt.NDArray[np.float64], od_center: Point, od_diameter: float, macula_center: Point
+    pts: PointArrayLike, od_center: Point, od_diameter: float, macula_center: Point
 ) -> Tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
     """
     Compute the normalized coordinates of the nodes of a VTree.
 
     Parameters
     ----------
-    yx: npt.NDArray[np.float64]
+    pts: PointArrayLike
         The coordinates of the nodes as a 2D array of shape (n, 2).
 
     od_center: Point
@@ -653,8 +649,9 @@ def node_normalized_coordinates(
     normalized_od_dist: npt.NDArray[np.float64]
         The normalized distance of the nodes to the optic disc as a 1D array of shape (n,).
     """
-    normalized_od_dist = od_center.distance(yx) / od_diameter - 0.5
-    centered_coord = yx - od_center.numpy()[None, :]
+    pts = as_points(pts)
+    normalized_od_dist = od_center.distance(pts) / od_diameter - 0.5
+    centered_coord = pts - od_center[None, :]
     normalized_coord = centered_coord / od_center.distance(macula_center)
     u = (macula_center - od_center).normalized()
     y, x = normalized_coord.T

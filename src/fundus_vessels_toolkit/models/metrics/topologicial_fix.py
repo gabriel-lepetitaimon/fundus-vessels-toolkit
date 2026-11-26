@@ -5,16 +5,16 @@ from typing import Literal, Self, Sequence
 
 import numpy as np
 import pandas as pd
+from glakit.geometry import IntRect, Point, as_points
 from pydantic import BaseModel
 
-from fundus_toolkits.utils.geometric import Point, Rect
+from fundus_toolkits import AVLabel
 
 from ...segment_to_graph.av_map_fixing import rasterize_tree
 from ...segment_to_graph.graph_simplification import simplify_passing_nodes
 from ...segment_to_graph.tree_topology import transfer_topology
 from ...utils.rasterization import rasterize_line
 from ...vascular_data_objects import VGraph, VTree
-from ...vascular_data_objects.fundus_data import AVLabel
 from ..topology.dataset import BranchDigraphSample
 
 
@@ -38,11 +38,11 @@ class BaseTopoFix(BaseModel):
             fix._fix_tree = base._fix_tree
         return fix
 
-    def bbox(self) -> Rect:
+    def bbox(self) -> IntRect:
         geodata = self.fix_tree.geometric_data()
         nodes_coord = geodata.node_coord(self.fix_tree.branch_list[self.fix_branch_id])
         curve = np.concatenate([geodata.branch_curve(self.fix_branch_id), nodes_coord], axis=0)
-        return Rect.bounding_box(curve)
+        return IntRect.bounding_box(curve)
 
     def msg(self, short: bool = False) -> str: ...
 
@@ -94,11 +94,11 @@ class Erased(BaseTopoFix):
             return f"Branch erased ({self.src_branch_id:d} {self.src_branch_portion:.1%})"
         return f"Branch erased: {self.src_branch_id} ({self.src_branch_portion:.1%})"
 
-    def bbox(self) -> Rect:
+    def bbox(self) -> IntRect:
         geodata = self.src_graph.geometric_data()
         nodes_coord = geodata.node_coord(self.src_graph.branch_list[self.src_branch_id])
         curve = np.concatenate([geodata.branch_curve(self.src_branch_id), nodes_coord], axis=0)
-        return Rect.bounding_box(curve)
+        return IntRect.bounding_box(curve)
 
 
 class AVDiff(BaseTopoFix):
@@ -151,10 +151,10 @@ class Disconnected(BaseTopoFix):
             return f"Branch disconnected ({self.fix_branch_id:d})"
         return f"Branch disconnected: {self.src_branch_id}"
 
-    def bbox(self) -> Rect:
+    def bbox(self) -> IntRect:
         geodata = self.fix_tree.geometric_data()
-        n = Point.from_array(geodata.node_coord(self.fix_tree.tree_branch_list()[self.fix_branch_id, 0]))
-        return Rect.from_center(n, (10, 10))
+        n = geodata.node_coord(self.fix_tree.tree_branch_list()[self.fix_branch_id, 0])
+        return IntRect.from_center(n, (10, 10))
 
 
 type ReconnectedReason = Literal["crossing", "segmention-fn", "av_change", "out-of-view"]
@@ -190,12 +190,12 @@ class Reconnected(BaseTopoFix):
                     return f"Branch reconnection ({self.fix_branch_id:d})"
         return f"Branch reconnected: {self.src_branch_id} (reason: {self.reason})"
 
-    def bbox(self) -> Rect:
+    def bbox(self) -> IntRect:
         geodata = self.fix_tree.geometric_data()
         branch_list = self.fix_tree.tree_branch_list()
         n1 = geodata.node_coord(branch_list[self.fix_branch_id, 0])
         n0 = geodata.node_coord(branch_list[self.fix_parent, 1])
-        return Rect.bounding_box([n0, n1])
+        return IntRect.bounding_box([n0, n1])
 
     def branch_highlight(self) -> tuple[list[int], list[int]]:
         return [], [self.fix_tree.branch_tree[self.fix_branch_id]]
@@ -330,6 +330,7 @@ class TopoFixes:
 
         from ...utils.jppype import AV_COLORS, draw_graph, draw_tree
 
+        assert self.sample._av_maps is not None
         m = Mosaic(3, background=self.sample.fundus.image)
         m[0].add_label(self.sample._av_maps["gt"], "av_seg", colormap=AV_COLORS, opacity=0.3)
         graph_layer = draw_graph(self.src_graph, view=m[0], edge_labels=True)

@@ -3,13 +3,15 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from itertools import product as iter_product
-from typing import TYPE_CHECKING, Callable, Literal, Optional, Sequence, Type
+from typing import TYPE_CHECKING, Callable, Literal, Sequence, Type
 
 import numpy as np
+from glakit.geometry import IntRect, Point
+from glakit.typing import Bool2DArray, FloatPairArray, Int1DArray, IntPairArray, IntPairArrayLike
 from pygmtools.linear_solvers import hungarian
 from scipy.ndimage import distance_transform_edt
 
-from fundus_toolkits import FundusData, Point, Rect
+from fundus_toolkits import FundusData
 from fundus_toolkits.transform import (
     AffineTransform,
     IdentityTransform,
@@ -19,7 +21,6 @@ from fundus_toolkits.transform import (
     Transform,
     Translation,
 )
-from fundus_toolkits.utils.typing import Bool2DArray, FloatPairArray, Int1DArray, IntPairArray, IntPairArrayLike
 
 from ..segment_to_graph.graph_simplification import simplify_passing_nodes
 from ..utils.graph.matching import incident_branches_similarity
@@ -43,8 +44,8 @@ class RegistrationResult:
 def register_graph(
     fix_graph: VGraph,
     moving_graph: VGraph,
-    matched_nodes: Optional[IntPairArrayLike] = None,
-    projection: Optional[Type[Transform]] = None,
+    matched_nodes: IntPairArrayLike | None = None,
+    projection: Type[Transform] | None = None,
     *,
     reindex_graphs: bool = False,
     register_branches: bool = True,
@@ -60,7 +61,7 @@ def register_graph(
     moving_graph : VGraph
         The moving vascular graph.
 
-    projection : Optional[Type[FundusProjection]], optional
+    projection : Type[FundusProjection] | None, optional
         The projection to use for the registration. By default None.
 
     register_branches : bool, optional
@@ -96,7 +97,7 @@ def register_graph(
 
 def multi_vgraph_registration(
     vgraphs: Sequence[VGraph],
-    projection: Optional[Type[Transform] | dict[int, Type[Transform]]] = None,
+    projection: Type[Transform] | dict[int, Type[Transform]] | None = None,
     iterative: bool = False,
     ensure_exact: Literal["direct", "inverse", None] = None,
 ) -> list[Transform]:
@@ -164,7 +165,7 @@ def multi_vgraph_registration(
     yx0 = vgraphs[root].node_coord()
     transformations = {root: Transform.identity()}
 
-    priority: Optional[Callable[[Sequence[int]], Sequence[int]]] = None
+    priority: Callable[[Sequence[int]], Sequence[int]] | None = None
     if iterative:
         nodes_weight = {
             i2: matching[(i1, i2)][2] if (i1, i2) in matching else matching[(i2, i1)][2]
@@ -286,6 +287,7 @@ class TreeRegistrationResult:
         import time
 
         from jppype.utils.color import colormap_by_name
+        from jppype.utils.geometric import Rect as JPPRect
 
         from ..utils.jppype import Mosaic, draw_tree
 
@@ -298,8 +300,8 @@ class TreeRegistrationResult:
         else:
             T12 = self.T12
             T21 = IdentityTransform()
-        domain1 = T12.transform_domain(Rect.from_size(self.fundus1.shape))
-        domain2 = T21.transform_domain(Rect.from_size(self.fundus2.shape))
+        domain1 = T12.transform_domain(IntRect(self.fundus1.shape))
+        domain2 = T21.transform_domain(IntRect(self.fundus2.shape))
         full_domain = domain1 | domain2
 
         # === DRAW FUNDUS ===
@@ -307,10 +309,11 @@ class TreeRegistrationResult:
         fundus1 = self.fundus1.image.transpose((1, 2, 0)) * (0.5 * roi1[:, :, None] + 0.5)
         fundus2 = self.fundus2.image.transpose((1, 2, 0)) * (0.5 * roi2[:, :, None] + 0.5)
 
-        m[0].domain = full_domain
-        m[0].add_image(T12.warp(fundus1, warped_domain=full_domain)[0], "fundus").domain = full_domain
-        m[1].domain = full_domain
-        m[1].add_image(T21.warp(fundus2, warped_domain=full_domain)[0], "fundus").domain = full_domain
+        full_domain_ = JPPRect(h=full_domain.w, w=full_domain.h, x=full_domain.left, y=full_domain.top)
+        m[0].domain = full_domain_
+        m[0].add_image(T12.warp(fundus1, warped_domain=full_domain)[0], "fundus").domain = full_domain_
+        m[1].domain = full_domain_
+        m[1].add_image(T21.warp(fundus2, warped_domain=full_domain)[0], "fundus").domain = full_domain_
 
         # === DRAW OD AND MACULA ===
         if draw_od_mac:
@@ -320,7 +323,7 @@ class TreeRegistrationResult:
                 "OD",
                 {1: "red", 2: "green"},
                 opacity=0.8,
-            ).domain = full_domain
+            ).domain = full_domain_
             m[0].add_graph(
                 np.empty((0, 2)),
                 T12.transform([self.fundus1.od_center, self.fundus1.macula_center]),
@@ -333,7 +336,7 @@ class TreeRegistrationResult:
                 "OD",
                 {1: "red", 2: "green"},
                 opacity=0.8,
-            ).domain = full_domain
+            ).domain = full_domain_
             m[1].add_graph(
                 np.empty((0, 2)),
                 T21.transform([self.fundus2.od_center, self.fundus2.macula_center]),
@@ -383,10 +386,10 @@ class TreeRegistrationResult:
 
         # === DRAW GRID ===
         if draw_deformation_grid:
-            grid, grid_domain = T12.draw_grid(Rect.from_size(self.fundus1.shape))
+            grid, grid_domain = T12.draw_grid(IntRect.from_size(self.fundus1.shape))
             m[0].add_label(grid * 1, "deformation_grid", "white", opacity=0.5).domain = grid_domain
             if not T21.is_identity():
-                grid, grid_domain = T21.draw_grid(Rect.from_size(self.fundus2.shape))
+                grid, grid_domain = T21.draw_grid(IntRect.from_size(self.fundus2.shape))
                 m[1].add_label(grid * 1, "deformation_grid", "white", opacity=0.5).domain = grid_domain
 
         # === DRAW BOUNDARIES ===
@@ -432,7 +435,7 @@ class TreeRegistrationResult:
 
     def refine_transform(self, same_k: bool = False, verbose=False) -> tuple[Transform, float]:
         # TODO: use matched branch curvatures roots as additional matching points to refine the transformation
-        # TODO: visualisation FundusProjection.draw_grid(domain: Rect, subdivision: int | tuple(int, int), resolution: float) -> tuple[Bool2DArray, Rect]
+        # TODO: visualisation FundusProjection.draw_grid(domain: IntRect, subdivision: int | tuple(int, int), resolution: float) -> tuple[Bool2DArray, IntRect]
         src = self.tree1.node_coord()[self.node_match[:, 0]]
         dst = self.tree2.node_coord()[self.node_match[:, 1]]
         # return AffineProjection.fit(src, dst)
@@ -466,7 +469,7 @@ def naive_register_trees(
         """Get the bifurcations of the tree that are in the ROI as well as their coordinates."""
         biff = np.where((tree.node_outdegree() > 1) & (tree.node_indegree() == 1))[0]
         biff_yx = tree.geometric_data().node_coord(biff).astype(np.int_)
-        biff_r = np.linalg.norm(T.transform(biff_yx) - (Point(*fundus.shape) / 2).numpy(), axis=1)
+        biff_r = T.transform(biff_yx).distance(Point(*fundus.shape) / 2)
         biff_in_roi = biff_r < (fundus.shape[0] / 2 + fundus.od_diameter * 0.15)
         return biff[biff_in_roi], biff_yx[biff_in_roi]  # type: ignore
 
@@ -543,7 +546,7 @@ def branch_matching_cleanup(
     graph2: VTree | IntPairArray,
     node_match: IntPairArray,
     dirty_branch_match: IntPairArray,
-    directed_edge: Optional[bool] = None,
+    directed_edge: bool | None = None,
     extend_peripheral_branch: bool = True,
 ) -> tuple[IntPairArray, dict[tuple[int], tuple[int]]]:
     """Clean up the branch matching by removing conflicting one-to-one matches in dirty_branch_match and replace them by many-to-many matches. The output dictionary is a many-to-many matching pairing branches of the first graph to branches of the second graph based on the shortest path to connect matched nodes.
@@ -671,7 +674,7 @@ def od_macula_registration(
     fundus_dst: FundusData,
     *,
     only_translation: None | bool = None,
-) -> tuple[SimilarityTransform, float]:
+) -> tuple[AffineTransform, float]:
     """Compute the transformation to align two fundus images based on their optic disc and macula centers if available.
     If both fundus have OD and macula centers, use a similarity transformation to align them, otherwise use a simple translation.
 
@@ -691,7 +694,7 @@ def od_macula_registration(
 
     Returns
     -------
-    transform: SimilarityTransform
+    transform: AffineTransform
         The transformation to apply to the source fundus to align it to the destination fundus.
 
     mse: float

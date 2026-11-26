@@ -16,7 +16,7 @@ from .node_matching import match_nodes_by_distance
 def shortest_secondary_path(
     edge_list: torch.Tensor,
     primary_nodes: torch.Tensor,
-    n_nodes: Optional[int] = None,
+    n_nodes: int | None = None,
     directed_edge: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Compute shortest path between every primary nodes without going through other primary nodes.
@@ -27,7 +27,7 @@ def shortest_secondary_path(
         The edge list of the graph as a 2D tensor of shape (E, 2) where E is the number of edges in the graph. Each row contains the index of the two nodes connected by the edge.
     primary_nodes : torch.Tensor
         The nodes in the graph that are considered primary.
-    n_nodes : Optional[int], optional
+    n_nodes : int | None, optional
         The total number of nodes in the graph. If None (by default), it is inferred from the edge list.
 
     directed_edge : bool, optional

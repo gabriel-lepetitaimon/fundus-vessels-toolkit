@@ -1,8 +1,7 @@
 from typing import Iterable, List, Literal, Optional, Tuple, overload
 
 import torch  # Required for cpp extension loading
-
-from fundus_toolkits.utils.geometric import Point
+from glakit.geometry import Point
 
 from .cpp_extensions.clusters_cpp import cluster_by_distance as cluster_by_distance_cpp
 from .cpp_extensions.clusters_cpp import iterative_cluster_by_distance as iterative_cluster_by_distance_cpp

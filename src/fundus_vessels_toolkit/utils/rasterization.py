@@ -1,10 +1,8 @@
 from typing import Optional
 
 import numpy as np
-import numpy.typing as npt
 import torch
-
-from fundus_toolkits.utils.typing import IntPairArray
+from glakit.geometry import IntPointArray, IntPointLike, as_int_point
 
 from .cpp_extensions.fvt_cpp import rasterize_branch as rasterize_branch_cpp
 from .cpp_extensions.fvt_cpp import rasterize_topology as rasterize_topology_cpp
@@ -23,7 +21,7 @@ def rasterize_topology(
     fill_junctions: bool = True,
     bezier_interpolate: bool | float = 0.5,
     expand: float = 0.0,
-    branch_mapping: Optional[torch.Tensor] = None,
+    branch_mapping: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """
     Rasterizes the topology of branches given their curves and boundaries.
@@ -64,7 +62,7 @@ def rasterize_topology(
     expand : float, optional
         A float indicating the distance to expand (dilate) the branch boundaries. Default is 0.0
 
-    branch_mapping : Optional[torch.Tensor], optional
+    branch_mapping : torch.Tensor | None, optional
         A tensor of shape (num_branches,) that maps each branch ID to a new label. If provided, the rasterized branch labels will be replaced with the corresponding values from this mapping.
 
     Returns
@@ -146,30 +144,29 @@ def rasterize_branch(
 
 
 def rasterize_line(
-    p0: tuple[int, int],
-    p1: tuple[int, int],
-) -> IntPairArray:
+    p0: IntPointLike,
+    p1: IntPointLike,
+) -> IntPointArray:
     """
     Rasterizes a line between two points.
 
     Parameters
     ----------
-    p0 : tuple[int, int]
+    p0 : IntPointLike
         The starting point of the line (y, x).
 
-    p1 : tuple[int, int]
+    p1 : IntPointLike
         The ending point of the line (y, x).
 
     Returns
     -------
-    torch.Tensor
+    IntPointArray
         A tensor containing the (y, x) coordinates of the rasterized line.
     """
     from .cpp_extensions.fvt_cpp import discretize_line as discretize_line_cpp
 
-    return discretize_line_cpp((int(round(p0[0])), int(round(p0[1]))), (int(round(p1[0])), int(round(p1[1])))).numpy(
-        force=True
-    )
+    p0, p1 = as_int_point(p0), as_int_point(p1)
+    return discretize_line_cpp(p0.tuple, p1.tuple).numpy(force=True).view(IntPointArray)
 
 
 @autocast_torch

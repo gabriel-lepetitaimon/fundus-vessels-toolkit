@@ -1,12 +1,12 @@
 import warnings
-from typing import Dict, List, Literal, Optional, Tuple
+from typing import Literal
 
 import numpy as np
 import numpy.typing as npt
+from glakit.geometry import Point
+from glakit.typing import Bool1DArray, Indices
 
 from fundus_toolkits import AVLabel, FundusData
-from fundus_toolkits.utils.geometric import Point
-from fundus_toolkits.utils.typing import Bool1DArray, Indices
 
 from ..pipelines.seg_to_graph import SegToGraph
 from ..utils.cluster import cluster_by_distance, reduce_clusters
@@ -17,7 +17,7 @@ from .graph_simplification import simplify_passing_nodes
 
 def assign_av_label(
     graph: VGraph,
-    av_map: Optional[npt.NDArray[np.uint8] | FundusData] = None,
+    av_map: npt.NDArray[np.uint8] | FundusData | None = None,
     *,
     av_medfilt_size: int = 9,
     split_av_branch=True,
@@ -33,7 +33,7 @@ def assign_av_label(
 
     if av_map is None:
         try:
-            av_map = graph.geometric_data().fundus_data.av
+            av_map = graph.geometric_data().fundus_data.av  # type: ignore
         except AttributeError:
             raise ValueError("The AV map is not provided and cannot be found in the geometric data.") from None
     elif isinstance(av_map, FundusData):
@@ -47,7 +47,7 @@ def assign_av_label(
         for b in range(graph.branch_count):
             if curvatures[b] is None or len(curvatures[b].data) < 10:
                 continue
-            curv = abs(curvatures[b].data)
+            curv = abs(curvatures[b].data).astype(np.float64)
             b_splits = quantized_higher(curv, split_high_curvature, medfilt_size=5)
             if len(b_splits) > 0:
                 splits.append((b, b_splits))
@@ -66,8 +66,10 @@ def assign_av_label(
         if not np.issubdtype(branch_curve.dtype, np.integer):
             branch_curve = np.round(branch_curve).astype(int)
         # 0. Check the AV labels under each pixel of the skeleton and boundaries of the branch
-        bound = branch.geodata(VBranchGeoData.Fields.BOUNDARIES, geodata).data
-        valid_bound = geodata.domain.contains(bound).all(axis=1)
+        branch_bound_attr = branch.geodata(VBranchGeoData.Fields.BOUNDARIES)
+        assert branch_bound_attr is not None
+        bound = branch_bound_attr.data
+        valid_bound = np.array([geodata.domain.contains(b) for b in bound], dtype=bool)
         if not np.all(valid_bound):
             # warnings.warn(f"Branch {branch.id} has invalid boundary points. They will be ignored.", stacklevel=1)
             branch_curve = branch_curve[valid_bound]
@@ -130,7 +132,7 @@ def assign_av_label(
                 geodata.clear_branch_gdata(branch.id)
             else:
                 # Draw the adjacent branches mask
-                branch_mask, bbox = branch.rasterize(geodata=geodata, return_bbox=True, expand=2)
+                branch_mask, bbox = branch.rasterize(return_bbox=True, expand=2)
                 av_bbox = av_map[bbox.slice()]
                 both_mask = np.isin(av_bbox, (AVLabel.BOTH, AVLabel.UNK))
                 a_mask = av_bbox == AVLabel.ART
@@ -162,7 +164,9 @@ def assign_av_label(
                             continue
                         D = np.linalg.norm(both_curve[None, :, :] - b_curve[:, None, :], axis=2)
                         closest_points = np.argmin(D, axis=1)
-                        b_t = b.geodata(VBranchGeoData.Fields.TANGENTS, g.geometric_data()).data
+                        b_t_attr = b.geodata(VBranchGeoData.Fields.TANGENTS)
+                        assert b_t_attr is not None
+                        b_t = b_t_attr.data
                         cos_sim = np.einsum("ij,ij->i", both_t[closest_points], b_t).mean()
                         if -0.7 < cos_sim < 0.7:
                             invalid_branches.append(b.id)
@@ -250,7 +254,7 @@ def propagate_av_labels(
     while propagated:
         propagated = False
         for node in graph.nodes(nodes_av_attr == AVLabel.UNK):
-            # List labels of the incident branches of the node
+            # list labels of the incident branches of the node
             n = node.degree
             ibranches_av_count = np.bincount(branches_av_attr[node.adjacent_branch_ids], minlength=5)[1:5]
             n_art, n_vei, n_both, n_unk = ibranches_av_count
@@ -269,7 +273,7 @@ def propagate_av_labels(
             elif not only_label_nodes and n == 2 and n_unk == 1:
                 if passing_node_min_angle > 0:
                     # Check if the branches are forming an small angle
-                    tips_tangents = node.tips_tangent(gdata)
+                    tips_tangents = node.tips_tangent()
                     if np.dot(tips_tangents[0], tips_tangents[1]) >= np.cos(np.deg2rad(passing_node_min_angle)):
                         continue
                 if n_art > 0:
@@ -350,7 +354,7 @@ def propagate_av_labels(
 
 def assign_av_label_centerline(
     graph: VGraph,
-    av: Optional[npt.NDArray[np.uint8] | FundusData] = None,
+    av: npt.NDArray[np.uint8] | FundusData | None = None,
     *,
     min_branch_length: int = 3,
     median_filter_size: int | None = None,
@@ -365,7 +369,7 @@ def assign_av_label_centerline(
 
     if av is None:
         try:
-            av = graph.geometric_data().fundus_data.av
+            av = graph.geometric_data().fundus_data.av  # type: ignore
         except AttributeError:
             raise ValueError("The AV map is not provided and cannot be found in the geometric data.") from None
     elif isinstance(av, FundusData):
@@ -380,7 +384,7 @@ def assign_av_label_centerline(
         for b in range(graph.branch_count):
             if curvatures[b] is None or len(curvatures[b].data) < 10:
                 continue
-            curv = abs(curvatures[b].data)
+            curv = abs(curvatures[b].data).astype(np.float64)
             b_splits = quantized_higher(curv, split_high_curvature, medfilt_size=5)
             if len(b_splits) > 0:
                 splits.append((b, b_splits))
@@ -527,7 +531,7 @@ def remove_unknown_leaf_branches(tree: VTree, av_attr: str = "av", inplace: bool
 
 def split_av_graph(
     trees: VTree, *, av_attr: str = "av", simplify: bool = True, center_junction_nodes: bool = True
-) -> Tuple[VTree, VTree]:
+) -> tuple[VTree, VTree]:
     b_attr = trees.branch_attr
     a_graph = trees.delete_branch(b_attr[av_attr] == AVLabel.VEI, inplace=False)
     v_graph = trees.delete_branch(b_attr[av_attr] == AVLabel.ART, inplace=False)
@@ -538,8 +542,8 @@ def split_av_graph(
         remove_unknown_leaf_branches(a_graph, av_attr=av_attr, inplace=True)
         remove_unknown_leaf_branches(v_graph, av_attr=av_attr, inplace=True)
 
-        simplify_passing_nodes(a_graph, with_same_label=av_attr, inplace=True)
-        simplify_passing_nodes(v_graph, with_same_label=av_attr, inplace=True)
+        simplify_passing_nodes(a_graph, with_same_branch_attr=av_attr, inplace=True)
+        simplify_passing_nodes(v_graph, with_same_branch_attr=av_attr, inplace=True)
 
     if center_junction_nodes:
         from .geometry_parsing import center_junction_nodes as center_junctions
@@ -558,7 +562,7 @@ def split_av_graph_by_subtree(
     simplify: bool = True,
     center_junction_nodes: bool = True,
     inplace: bool = False,
-) -> Tuple[VTree, VTree]:
+) -> tuple[VTree, VTree]:
     if not inplace:
         tree = tree.copy()
 
@@ -596,15 +600,16 @@ def split_av_graph_by_subtree(
                 vei_b = [b for b in branches.keys() if b in vei_branches and b not in processed_branch]
                 if art_b and vei_b:
                     # Backtrack each branch until the label change or the root of the subtree is found
-                    partial_root = []
+                    partial_root: list[int] = []
                     for incoming_branch, art in [(_, True) for _ in art_b] + [(_, False) for _ in vei_b]:
                         b_label = AVLabel.ART if art else AVLabel.VEI
                         b = tree.branch(incoming_branch)
-                        while (b_anc := b.ancestor()) is not None and b_anc.attr[av_attr] == b_label:
+                        while (b_anc := b.ancestor()) is not None and bool(b_anc.attr[av_attr] == b_label):
                             b = b_anc
                         partial_root.append(b.id)
 
                     # The subtree with the farther root is kept, the subtrees with opposite labels will be detached
+                    assert len(partial_root) > 0
                     farther_root_i = np.argmin(tree.branch_distance_to_root(partial_root))
                     n = len(art_b)
                     art_root = farther_root_i < n
@@ -715,7 +720,7 @@ def naive_infer_roots(
     graph: VGraph,
     root_pos: Point,
     *,
-    force_roots: Optional[Indices] = None,
+    force_roots: Indices | None = None,
     reorder_nodes: bool = False,
     reorder_branches: bool = False,
     inplace: bool = False,
@@ -740,13 +745,13 @@ def naive_infer_roots(
     visited_branches = np.zeros(graph.branch_count, dtype=bool)
 
     # === Utilities method ===
-    def list_adjacent_branches(node: int) -> Tuple[npt.NDArray[np.int_], npt.NDArray[np.bool_]]:
+    def list_adjacent_branches(node: int) -> tuple[npt.NDArray[np.int_], npt.NDArray[np.bool_]]:
         branches = np.argwhere(np.any(branch_list == node, axis=1)).flatten()
         return np.stack([branches, np.where(branch_list[branches, 0] == node, 1, 0)]).T
 
     ID, DIR = 0, 1
 
-    def list_direct_successors(branch: int) -> Tuple[np.ndarray, np.ndarray]:
+    def list_direct_successors(branch: int) -> tuple[np.ndarray, np.ndarray]:
         head_node = branch_list[branch, 1 if branch_dirs[branch] else 0]
         branches_id_dirs = list_adjacent_branches(head_node)
         branches_id_dirs = branches_id_dirs[branches_id_dirs[:, ID] != branch]
@@ -775,7 +780,7 @@ def naive_infer_roots(
         min_node_id = np.argmin(nodes_dist)
         roots[nodes[min_node_id]] = nodes_dist[min_node_id]
 
-    for root in sorted(roots, key=roots.get):
+    for root in sorted(roots, key=roots.get):  # pyright: ignore[reportArgumentType, reportCallIssue]
         root_branches_dirs = list_adjacent_branches(root)
         for root_branch, root_dir in root_branches_dirs:
             if not visited_branches[root_branch]:
@@ -784,12 +789,12 @@ def naive_infer_roots(
                 branch_dirs[root_branch] = root_dir
 
     # === Walk the branches list of each sub tree ===
-    delayed_stack: Dict[int, List[int]] = {}  # {node: [branch, ...]}
+    delayed_stack: dict[int, list[int]] = {}  # {node: [branch, ...]}
     while stack or delayed_stack:
         if stack:
             branch = stack.pop(0)
 
-            # 1. List the children of the first branch on the stack
+            # 1. list the children of the first branch on the stack
             successors = list_direct_successors(branch)
             successors_ids = successors[:, ID]
 
@@ -830,15 +835,9 @@ def naive_infer_roots(
             acst_dirs = branch_dirs[ancestors]
 
             # 4'. For each successor, determine the best ancestor base on branch direction
-            adjacent_branches = np.concatenate([ancestors, successors])
-            adjacent_dirs = np.concatenate([~acst_dirs, succ_dirs])
-            adjacent_nodes = branch_list[adjacent_branches][np.arange(len(adjacent_branches)), adjacent_dirs]
-            tangents = graph.geometric_data().tip_data(
-                VBranchGeoData.Fields.TIPS_TANGENT, adjacent_branches, first_tip=adjacent_dirs
-            )
-            for i, t in enumerate(tangents):  # If the tangent is not available, use the nodes coordinates
-                if np.isnan(t).any() or np.sum(t) == 0:
-                    tangents[i] = Point.from_array(nodes_coord[adjacent_nodes[i]] - nodes_coord[node]).normalized()
+            adj_branches = np.concatenate([ancestors, successors])
+            adj_dirs = np.concatenate([~acst_dirs, succ_dirs])
+            tangents = graph.geometric_data().tip_tangent(adj_branches, first_tip=adj_dirs)
             acst_tangents = -tangents[: len(ancestors)]
             succ_tangents = tangents[len(ancestors) :]
             cos_angles = np.sum(succ_tangents[:, None, :] * acst_tangents[None, :, :], axis=-1)
@@ -875,8 +874,8 @@ def naive_infer_arborescence(
     graph: VGraph,
     root_pos: Point,
     *,
-    force_roots: Optional[Indices] = None,
-    branch_subset: Optional[BranchIndicesLike] = None,
+    force_roots: Indices | None = None,
+    branch_subset: BranchIndicesLike | None = None,
 ) -> tuple[Indices, Bool1DArray]:
     # === Prepare graph ===
     if branch_subset is not None:
@@ -936,7 +935,7 @@ def naive_infer_arborescence(
         min_node_id = np.argmin(nodes_dist)
         roots[nodes[min_node_id]] = nodes_dist[min_node_id]
 
-    for root in sorted(roots, key=roots.get):
+    for root in sorted(roots, key=roots.get):  # pyright: ignore[reportArgumentType, reportCallIssue]
         root_branches_dirs = list_adjacent_branches(root)
         for root_branch, root_dir in root_branches_dirs:
             if not visited_branches[root_branch]:
@@ -945,12 +944,12 @@ def naive_infer_arborescence(
                 branch_dirs[root_branch] = root_dir
 
     # === Walk the branches list of each sub tree ===
-    delayed_stack: Dict[int, List[int]] = {}  # {node: [branch, ...]}
+    delayed_stack: dict[int, list[int]] = {}  # {node: [branch, ...]}
     while stack or delayed_stack:
         if stack:
             branch = stack.pop(0)
 
-            # 1. List the children of the first branch on the stack
+            # 1. list the children of the first branch on the stack
             successors = list_direct_successors(branch)
             successors_ids = successors[:, ID]
 
@@ -993,13 +992,7 @@ def naive_infer_arborescence(
             # 4'. For each successor, determine the best ancestor base on branch direction
             adjacent_branches = np.concatenate([ancestors, successors])
             adjacent_dirs = np.concatenate([~acst_dirs, succ_dirs])
-            adjacent_nodes = branch_list[adjacent_branches][np.arange(len(adjacent_branches)), adjacent_dirs]
-            tangents = graph.geometric_data().tip_data(
-                VBranchGeoData.Fields.TIPS_TANGENT, adjacent_branches, first_tip=adjacent_dirs.astype(bool)
-            )
-            for i, t in enumerate(tangents):  # If the tangent is not available, use the nodes coordinates
-                if np.isnan(t).any() or np.sum(t) == 0:
-                    tangents[i] = Point.from_array(nodes_coord[adjacent_nodes[i]] - nodes_coord[node]).normalized()
+            tangents = graph.geometric_data().tip_tangent(adjacent_branches, first_tip=adjacent_dirs.astype(bool))
             acst_tangents = -tangents[: len(ancestors)]
             succ_tangents = tangents[len(ancestors) :]
             cos_angles = np.sum(succ_tangents[:, None, :] * acst_tangents[None, :, :], axis=-1)

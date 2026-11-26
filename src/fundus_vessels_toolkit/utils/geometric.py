@@ -259,7 +259,7 @@ class Rect(NamedTuple):
             ensure_positive=True,
         )
 
-    def clip_to_size(self, shape: Tuple[float, float], center: Optional[Tuple[float, float]] = None):
+    def clip_to_size(self, shape: Tuple[float, float], center: Tuple[float, float] | None = None):
         if center is None:
             center = self.center
         h, w = self.shape

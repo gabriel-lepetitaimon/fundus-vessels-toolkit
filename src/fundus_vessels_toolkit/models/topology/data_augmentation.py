@@ -4,6 +4,7 @@ from typing import Annotated, Any, Literal, Optional, Self
 
 import numpy as np
 import numpy.typing as npt
+from glakit.geometry import IntRect
 from pydantic import Field
 
 from fundus_toolkits.transform import (
@@ -14,7 +15,6 @@ from fundus_toolkits.transform import (
     Transform,
     TransformComposition,
 )
-from fundus_toolkits.utils.geometric import Rect
 
 from ...segment_to_graph.graph_simplification import (
     merge_nodes_by_distance,
@@ -80,7 +80,7 @@ class DeteriorationCfg(ExpCfgBaseModel):
     """Factor of the branch length added to the minimum length left segments"""
 
 
-type DeteriorationField = Annotated[Optional[DeteriorationCfg], BoolDefaultValidator(DeteriorationCfg)]
+type DeteriorationField = Annotated[DeteriorationCfg | None, BoolDefaultValidator(DeteriorationCfg)]
 
 
 class ElasticCfg(ExpCfgBaseModel):
@@ -97,9 +97,7 @@ class ElasticCfg(ExpCfgBaseModel):
     smoothing_size: float = Field(default=200.0)
     """Size of the Gaussian kernel for smoothing the displacement field"""
 
-    def generate_projection(
-        self, shape: tuple[int, int], rng: Optional[np.random.Generator] = None
-    ) -> ElasticTransform:
+    def generate_projection(self, shape: tuple[int, int], rng: np.random.Generator | None = None) -> ElasticTransform:
         if rng is None:
             rng = np.random.default_rng()
         return ElasticTransform.random(
@@ -107,7 +105,7 @@ class ElasticCfg(ExpCfgBaseModel):
         )
 
 
-type ElasticField = Annotated[Optional[ElasticCfg], BoolDefaultValidator(ElasticCfg)]
+type ElasticField = Annotated[ElasticCfg | None, BoolDefaultValidator(ElasticCfg)]
 
 
 class RotationCfg(ExpCfgBaseModel):
@@ -117,7 +115,7 @@ class RotationCfg(ExpCfgBaseModel):
     max_angle: float = Field(default=30.0)
     """Maximum absolute angle in degrees to apply rotation"""
 
-    def generate_projection(self, shape: tuple[int, int], rng: Optional[np.random.Generator] = None) -> AffineTransform:
+    def generate_projection(self, shape: tuple[int, int], rng: np.random.Generator | None = None) -> AffineTransform:
         if rng is None:
             rng = np.random.default_rng()
         center = shape[0] // 2, shape[1] // 2
@@ -127,7 +125,7 @@ class RotationCfg(ExpCfgBaseModel):
         return AffineTransform.rotate(angle, center)
 
 
-type RotationField = Annotated[Optional[RotationCfg], BoolDefaultValidator(RotationCfg)]
+type RotationField = Annotated[RotationCfg | None, BoolDefaultValidator(RotationCfg)]
 
 
 class HSVJitterCfg(ExpCfgBaseModel):
@@ -146,8 +144,8 @@ class HSVJitterCfg(ExpCfgBaseModel):
     value_scale_range: float = Field(default=0.2)
     """Range for random value scaling (1-value_scale_range, 1+value_scale_range)"""
 
-    def apply(self, img: npt.NDArray, rng: Optional[np.random.Generator] = None) -> npt.NDArray:
-        from fundus_toolkits.utils.safe_import import cv2
+    def apply(self, img: npt.NDArray, rng: np.random.Generator | None = None) -> npt.NDArray:
+        from glakit.safe_import import cv2
 
         if rng is None:
             rng = np.random.default_rng()
@@ -173,7 +171,7 @@ class HSVJitterCfg(ExpCfgBaseModel):
         return img_rgb.transpose(2, 0, 1)
 
 
-type HSVJitterField = Annotated[Optional[HSVJitterCfg], BoolDefaultValidator(HSVJitterCfg)]
+type HSVJitterField = Annotated[HSVJitterCfg | None, BoolDefaultValidator(HSVJitterCfg)]
 
 
 class AugmentationCfg(ExpCfgBaseModel):
@@ -207,7 +205,7 @@ class AugmentationCfg(ExpCfgBaseModel):
     def deterioration_opts(self) -> DeteriorationCfg:
         return self.deteriorate_graph if isinstance(self.deteriorate_graph, DeteriorationCfg) else DeteriorationCfg()
 
-    def generate_transform(self, shape: tuple[int, int], rng: Optional[np.random.Generator] = None) -> Transform:
+    def generate_transform(self, shape: tuple[int, int], rng: np.random.Generator | None = None) -> Transform:
         if rng is None:
             rng = np.random.default_rng()
         center = shape[0] // 2, shape[1] // 2
@@ -224,7 +222,7 @@ class AugmentationCfg(ExpCfgBaseModel):
         return TransformComposition(*transforms, sequential_warp=True)
 
     @classmethod
-    def parse(cls, data: Optional[Self | bool]) -> Self:
+    def parse(cls, data: Self | bool | None) -> Self:
         if data is True:
             return cls()
         elif data is False or data is None:
@@ -233,10 +231,10 @@ class AugmentationCfg(ExpCfgBaseModel):
             return data
 
 
-type AugmentationField = Annotated[Optional[AugmentationCfg], BoolDefaultValidator(AugmentationCfg)]
+type AugmentationField = Annotated[AugmentationCfg | None, BoolDefaultValidator(AugmentationCfg)]
 
 
-def deteriorate_trees(trees: tuple[VTree, VTree], opts: Optional[DeteriorationCfg] = None) -> tuple[VTree, VTree]:
+def deteriorate_trees(trees: tuple[VTree, VTree], opts: DeteriorationCfg | None = None) -> tuple[VTree, VTree]:
     if opts is None:
         opts = DeteriorationCfg()
 
@@ -248,10 +246,10 @@ def deteriorate_trees(trees: tuple[VTree, VTree], opts: Optional[DeteriorationCf
 
 def deteriorate_graph[T: VGraph](
     graph: T,
-    opts: Optional[DeteriorationCfg] = None,
+    opts: DeteriorationCfg | None = None,
     *,
     rng=None,
-    debug_info: Optional[dict[str, Any]] = None,
+    debug_info: dict[str, Any] | None = None,
     inplace: bool = False,
 ) -> T:
     if opts is None:
@@ -420,8 +418,8 @@ def deteriorate_graph[T: VGraph](
 def geometric_augment(
     sample: tuple[VBranchDigraph, npt.NDArray, npt.NDArray, npt.NDArray],
     *,
-    opts: Optional[AugmentationCfg | Literal[True]] = None,
-    rng: Optional[np.random.Generator] = None,
+    opts: AugmentationCfg | Literal[True] | None = None,
+    rng: np.random.Generator | None = None,
 ) -> tuple[VBranchDigraph, npt.NDArray, npt.NDArray, npt.NDArray]:
     digraph, fundus_img, od_yx, mac_yx = sample
     assert digraph.graph is not None, "Graph must be initialized to apply geometric augmentations"
@@ -440,7 +438,7 @@ def geometric_augment(
     od_yx, mac_yx = agg_transform.transform(np.array([od_yx, mac_yx]))
     fundus_img = agg_transform.warp(fundus_img, warped_domain="same")[0]
 
-    digraph.graph.geometric_data()._domain = Rect.from_size(shape)  # Reset domain after augmentation
+    digraph.graph.geometric_data()._domain = IntRect(shape)  # Reset domain after augmentation
     fundus_img = fundus_img.transpose(2, 0, 1)  # H,W,C -> C,H,W
 
     return digraph, fundus_img, od_yx, mac_yx

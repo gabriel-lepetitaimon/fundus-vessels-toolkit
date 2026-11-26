@@ -12,7 +12,7 @@ from ruamel.yaml import YAML
 class YamlLoc:
     line: int
     column: int
-    file: Optional[Path] = None
+    file: Path | None = None
 
     def __str__(self):
         file_str = ""
@@ -28,7 +28,7 @@ class YamlLoc:
             return f"{self.line}:{self.column}"
 
     @classmethod
-    def from_loc(cls, loc: tuple[int | str, ...], yaml_data, line_offset: int = 0, file: Optional[Path] = None):
+    def from_loc(cls, loc: tuple[int | str, ...], yaml_data, line_offset: int = 0, file: Path | None = None):
         if yaml_data is None:
             return cls(line=line_offset, column=0, file=file), ()
 
@@ -60,7 +60,7 @@ class YamlLoc:
 
 
 class YamlDocument:
-    def __init__(self, yaml_str: str, line_offset: int = 0, file: Optional[Path] = None):
+    def __init__(self, yaml_str: str, line_offset: int = 0, file: Path | None = None):
         self.yaml_str = yaml_str
         self.line_offset = line_offset
         self.file = file
@@ -96,7 +96,7 @@ class YamlDocument:
             yaml_str = "".join(yaml_lines[l0:l1])
             return YamlDocumentWithFile(yaml_str, l0, file)
 
-    def validate[T](self, model: type[T], strict: Optional[bool] = None) -> T:
+    def validate[T](self, model: type[T], strict: bool | None = None) -> T:
         yaml = YAML(typ="rt")
         data = yaml.load(self.yaml_str)
 
@@ -123,7 +123,7 @@ class YamlDocumentWithFile(YamlDocument):
 
 
 class InvalidDocumentCountError(ValueError):
-    def __init__(self, expected: int, actual: int, file: Optional[Path | str] = None):
+    def __init__(self, expected: int, actual: int, file: Path | str | None = None):
         self.expected = expected
         self.actual = actual
         self.file = file
@@ -131,12 +131,12 @@ class InvalidDocumentCountError(ValueError):
         super().__init__(f"Expected {expected} YAML document(s) but found {actual}{file_str}.")
 
 
-def model_validate_yaml(yaml_str: str, model: type, strict: Optional[bool] = None):
+def model_validate_yaml(yaml_str: str, model: type, strict: bool | None = None):
     return YamlDocument(yaml_str).validate(model, strict=strict)
 
 
 def model_validate_yaml_file[T](
-    file: str | Path, model: type[T] | type, doc_id: int = 0, strict: Optional[bool] = None
+    file: str | Path, model: type[T] | type, doc_id: int = 0, strict: bool | None = None
 ) -> T:
     return YamlDocument.read_file(file, doc_id=doc_id).validate(model, strict=strict)
 

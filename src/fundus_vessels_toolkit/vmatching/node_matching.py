@@ -88,7 +88,7 @@ def ransac_refine_node_matching(
     fix_graph: VGraph,
     moving_graph: VGraph,
     matched_nodes: IntPairArrayLike,
-    matches_probability: Optional[Float1DArray] = None,
+    matches_probability: Float1DArray | None = None,
     *,
     reindex_graphs=False,
     return_mean_error: Literal[False] = False,
@@ -99,7 +99,7 @@ def ransac_refine_node_matching(
     fix_graph: VGraph,
     moving_graph: VGraph,
     matched_nodes: IntPairArrayLike,
-    matches_probability: Optional[Float1DArray] = None,
+    matches_probability: Float1DArray | None = None,
     *,
     reindex_graphs=False,
     return_mean_error: Literal[True],
@@ -109,7 +109,7 @@ def ransac_refine_node_matching(
     fix_graph: VGraph,
     moving_graph: VGraph,
     matched_nodes: IntPairArrayLike,
-    matches_probability: Optional[Float1DArray] = None,
+    matches_probability: Float1DArray | None = None,
     *,
     reindex_graphs=False,
     return_mean_error=False,
@@ -206,8 +206,8 @@ class NodeSimilarityEstimator(ABC):
         self,
         vgraph1: VGraph,
         vgraph2: VGraph,
-        matchable: Optional[MatchableArg] = None,
-        ctx: Optional[dict] = None,
+        matchable: MatchableArg | None = None,
+        ctx: dict | None = None,
     ) -> np.ndarray:
         """
         Compute the similarity between the nodes of two graphs.
@@ -245,7 +245,7 @@ class NodeSimilarityEstimator(ABC):
         pass
 
     def _check_matchable(
-        self, vgraph1: VGraph, vgraph2: VGraph, matchable: Optional[MatchableArg] = None
+        self, vgraph1: VGraph, vgraph2: VGraph, matchable: MatchableArg | None = None
     ) -> tuple[Bool2DArray | None, Int1DArray | None, Int1DArray | None]:
         if matchable is None:
             return None, None, None
@@ -300,8 +300,8 @@ class NodeSimilarityEstimator(ABC):
         self,
         vgraph1: VGraph,
         vgraph2: VGraph,
-        matchable: Optional[MatchableArg] = None,
-        ctx: Optional[dict] = None,
+        matchable: MatchableArg | None = None,
+        ctx: dict | None = None,
     ):
         m, n1, n2 = self._check_matchable(vgraph1, vgraph2, matchable)
         if matchable is None:
@@ -332,9 +332,9 @@ class NodeSimilarityEstimator(ABC):
         vgraph2: VGraph,
         raw1: np.ndarray,
         raw2: np.ndarray,
-        matching_gt: Optional[np.ndarray] = None,
-        matchable: Optional[MatchableArg] = None,
-        ctx: Optional[dict] = None,
+        matching_gt: np.ndarray | None = None,
+        matchable: MatchableArg | None = None,
+        ctx: dict | None = None,
     ):
         from .visualisation_tools import inspect_matching
 
@@ -384,9 +384,7 @@ class JunctionSimilarity(NodeSimilarityEstimator):
         self.optimal_partial_incident_matching = optimal_partial_incident_matching
         self.N_max_branches = N_max_branches
 
-    def _check_matchable(
-        self, vgraph1: VGraph, vgraph2: VGraph, matchable: Optional[MatchableArg] = None
-    ) -> np.ndarray:
+    def _check_matchable(self, vgraph1: VGraph, vgraph2: VGraph, matchable: MatchableArg | None = None) -> np.ndarray:
         if matchable is None:
             matchable = (vgraph1.node_degree() > 2, vgraph2.node_degree() > 2)
 
@@ -396,8 +394,8 @@ class JunctionSimilarity(NodeSimilarityEstimator):
         self,
         vgraph1: VGraph,
         vgraph2: VGraph,
-        matchable: Optional[MatchableArg] = None,
-        ctx: Optional[dict] = None,
+        matchable: MatchableArg | None = None,
+        ctx: dict | None = None,
     ) -> np.ndarray:
         matchable, n1, n2 = self._check_matchable(vgraph1, vgraph2, matchable)
         if ctx is not None:
@@ -527,7 +525,7 @@ def match_junctions(
     vgraph1: VGraph,
     vgraph2: VGraph,
     pre_registration: bool = True,
-    similarity_estimator: Optional[NodeSimilarityEstimator] = None,
+    similarity_estimator: NodeSimilarityEstimator | None = None,
     reindex: bool = False,
     match_branches: bool = False,
 ) -> IntPairArray:
@@ -626,7 +624,7 @@ def match_branches_endpoints(g1: VGraph, g2: VGraph, n_junction_match: int, n_br
 def match_junctions_simple(
     vgraph1: VGraph,
     vgraph2: VGraph,
-    features: Optional[NodeFeaturesCallback] = None,
+    features: NodeFeaturesCallback | None = None,
     min_weight: float | None = None,
     reindex_graphs: bool = False,
 ):

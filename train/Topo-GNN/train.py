@@ -396,7 +396,7 @@ class DigraphGNNTrainer(L.LightningModule):
     def forward(self, data: BranchDigraphBatch) -> BranchDigraphModel.Output:
         return self.model(data)
 
-    def losses(self, out: BranchDigraphModel.Output, *, skip_fp_loss: Optional[torch.Tensor] = None):
+    def losses(self, out: BranchDigraphModel.Output, *, skip_fp_loss: torch.Tensor | None = None):
         # AV loss
         fp_loss = self.fp_bce_loss(out.fp_logit, out.gt_fp_p)
         if hasattr(out.batch, "batch") and isinstance(out.batch, BranchDigraphBatch):

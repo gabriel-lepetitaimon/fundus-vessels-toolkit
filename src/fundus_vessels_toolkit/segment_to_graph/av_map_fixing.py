@@ -102,7 +102,7 @@ def rasterize_tree(
             for _ in geodata.branch_data(boundaries_field)
         ],
         nodes_yx=geodata.node_coord(),
-        shape=geodata.domain.shape,
+        shape=geodata.domain.to_shape(),
         bezier_interpolate=bezier_interpolate,
         fill_junctions=fill_junctions,
         expand=expand,

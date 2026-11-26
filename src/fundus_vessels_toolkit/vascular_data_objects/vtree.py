@@ -8,36 +8,24 @@ import itertools
 import re
 import warnings
 from pathlib import Path
-from typing import (
-    Any,
-    Dict,
-    Generator,
-    Iterable,
-    List,
-    Literal,
-    Mapping,
-    Optional,
-    Self,
-    Sequence,
-    Tuple,
-    TypeAlias,
-    overload,
-)
+from typing import Any, Generator, Iterable, Literal, Mapping, Optional, Self, Sequence, TypeAlias, overload
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
-
-from fundus_toolkits.utils.geometric import Point
-from fundus_toolkits.utils.typing import (
+from glakit.geometry import IntPoint, PointArrayLike
+from glakit.typing import (
     Bool1DArray,
     Bool1DArrayLike,
+    BoolPairArray,
     Float1DArrayLike,
     Indices,
     Int1DArray,
     Int1DArrayLike,
+    IntPairArray,
     IntPairArrayLike,
-    PointArrayLike,
+    as_bool_1d,
+    as_int_1d,
     as_int_pairs,
 )
 
@@ -63,7 +51,7 @@ from .vgraph import (
 #  === TREE NODES AND BRANCHES ACCESSORS CLASSES ===
 ########################################################################################################################
 class VTreeNode(VGraphNode):
-    def __init__(self, graph: VTree, id: int, *, source_branch_id: Optional[int] = None):
+    def __init__(self, graph: VTree, id: int, *, source_branch_id: int | None = None):
         """Create a VTreeNode object.
         Parameters
         ----------
@@ -152,7 +140,7 @@ class VTreeNode(VGraphNode):
         if (branch_ids := self._incoming_branch_ids) is None:
             branch_ids = self._update_incident_branch_cache()[0]
         try:
-            return VTreeBranch(self.graph, branch_ids[index])
+            return VTreeBranch(self.graph, int(branch_ids[index]))
         except IndexError:
             raise IndexError(
                 f"Index {index} out of range for node {self.id} with {len(branch_ids)} incoming branches."
@@ -177,14 +165,14 @@ class VTreeNode(VGraphNode):
         """Iterate over the branches outgoing from the node as :class:`VTreeBranch`."""
         if (branch_ids := self._outgoing_branch_ids) is None:
             branch_ids = self._update_incident_branch_cache()[1]
-        return (VTreeBranch(self.graph, i) for i in branch_ids)
+        return (VTreeBranch(self.graph, int(i)) for i in branch_ids)
 
     def outgoing_branch(self, index: int) -> VTreeBranch:
         """Return the branch outgoing from the node at the given index."""
         if (branch_ids := self._outgoing_branch_ids) is None:
             branch_ids = self._update_incident_branch_cache()[1]
         try:
-            return VTreeBranch(self.graph, branch_ids[index])
+            return VTreeBranch(self.graph, int(branch_ids[index]))
         except IndexError:
             raise IndexError(
                 f"Index {index} out of range for node {self.id} with {len(branch_ids)} outgoing branches."
@@ -196,8 +184,8 @@ class VTreeBranch(VGraphBranch):
         self,
         graph: VTree,
         id: int,
-        nodes_id: Optional[npt.NDArray[np.int_]] = None,
-        dir: Optional[bool] = None,
+        nodes_id: npt.NDArray[np.int_] | None = None,
+        dir: bool | None = None,
     ):
         super().__init__(graph, id, nodes_id)
         self._dir = dir if dir is not None else bool(graph.branch_dirs(id))
@@ -332,57 +320,32 @@ class VTreeBranch(VGraphBranch):
 
     # __ GeoAttr Accessor __
     @overload
-    def head_tip_geodata(
-        self,
-        attrs: VBranchGeoDataKey,
-        geodata: Optional[VGeometricData | int] = None,
-    ) -> npt.NDArray: ...
+    def head_tip_geodata(self, attrs: VBranchGeoDataKey) -> npt.NDArray: ...
     @overload
+    def head_tip_geodata(self, attrs: Sequence[VBranchGeoDataKey] | None = None) -> dict[str, npt.NDArray]: ...
     def head_tip_geodata(
-        self,
-        attrs: Optional[Sequence[VBranchGeoDataKey]] = None,
-        geodata: Optional[VGeometricData | int] = None,
-    ) -> Dict[str, npt.NDArray]: ...
-    def head_tip_geodata(
-        self,
-        attrs: Optional[VBranchGeoDataKey | List[VBranchGeoDataKey]] = None,
-        geodata: Optional[VGeometricData | int] = None,
-    ) -> npt.NDArray | Dict[str, npt.NDArray]:
-        if not isinstance(geodata, VGeometricData):
-            geodata = self.graph.geometric_data(0 if geodata is None else geodata)
-        return geodata.tip_data(attrs, self._id, first_tip=not self._dir)
+        self, attrs: VBranchGeoDataKey | list[VBranchGeoDataKey] | None = None
+    ) -> npt.NDArray | dict[str, npt.NDArray]:
+        return self.graph.geodata.tip_data(attrs, self._id, first_tip=not self._dir)
 
-    def tail_tip_coord(self) -> Point:
+    def tail_tip_coord(self) -> IntPoint:
         """Return the coordinates of the tail tip of the branch."""
         return self.tip_coord(first_tip=self._dir)
 
-    def head_tip_coord(self) -> Point:
+    def head_tip_coord(self) -> IntPoint:
         """Return the coordinates of the head tip of the branch."""
         return self.tip_coord(first_tip=not self._dir)
 
     @overload
-    def successors_tip_geodata(
-        self,
-        attrs: VBranchGeoDataKey,
-        geodata: Optional[VGeometricData | int] = None,
-    ) -> npt.NDArray: ...
+    def successors_tip_geodata(self, attrs: VBranchGeoDataKey) -> npt.NDArray: ...
     @overload
+    def successors_tip_geodata(self, attrs: Sequence[VBranchGeoDataKey] | None = None) -> dict[str, npt.NDArray]: ...
     def successors_tip_geodata(
-        self,
-        attrs: Optional[Sequence[VBranchGeoDataKey]] = None,
-        geodata: Optional[VGeometricData | int] = None,
-    ) -> Dict[str, npt.NDArray]: ...
-    def successors_tip_geodata(
-        self,
-        attrs: Optional[VBranchGeoDataKey | Sequence[VBranchGeoDataKey]] = None,
-        geodata: Optional[VGeometricData | int] = None,
-    ) -> npt.NDArray | Dict[str, npt.NDArray]:
-        if not isinstance(geodata, VGeometricData):
-            geodata = self.graph.geometric_data(0 if geodata is None else geodata)
-
+        self, attrs: VBranchGeoDataKey | Sequence[VBranchGeoDataKey] | None = None
+    ) -> npt.NDArray | dict[str, npt.NDArray]:
         succ_id = self.successors_ids
         succ_dirs = self.graph.branch_dirs(succ_id)
-        return geodata.tip_data(attrs, succ_id, first_tip=succ_dirs)
+        return self.graph.geodata.tip_data(attrs, succ_id, first_tip=succ_dirs)
 
 
 ########################################################################################################################
@@ -397,10 +360,10 @@ class VTree(VGraph):
         branch_list: IntPairArrayLike,
         branch_tree: Int1DArrayLike,
         branch_dirs: Bool1DArrayLike | None = None,
-        geometric_data: VGeometricData | Iterable[VGeometricData] = (),
-        node_attr: Optional[pd.DataFrame] = None,
-        branch_attr: Optional[pd.DataFrame] = None,
-        node_count: Optional[int] = None,
+        geodata: VGeometricData | None = None,
+        node_attr: pd.DataFrame | None = None,
+        branch_attr: pd.DataFrame | None = None,
+        node_count: int | None = None,
         check_integrity: bool | int = True,
     ):
         """Create a Graph object from the given data.
@@ -411,13 +374,13 @@ class VTree(VGraph):
             A 2D array of shape (B, 2) where B is the number of branches. Each row contains the indices of the nodes
             connected by each branch.
 
-        geometric_data : VGeometricData or Iterable[VGeometricData]
+        geodata : VGeometricData
             The geometric data associated with the graph.
 
-        nodes_attr : Optional[pd.DataFrame], optional
+        nodes_attr : pd.DataFrame | None, optional
             A pandas.DataFrame containing the attributes of each node. The index of the dataframe must be the nodes indices.
 
-        branches_attr : Optional[pd.DataFrame], optional
+        branches_attr : pd.DataFrame | None, optional
             A pandas.DataFrame containing the attributes of each branch. The index of the dataframe must be the branches indices.
 
         node_count : int, optional
@@ -429,13 +392,11 @@ class VTree(VGraph):
         ValueError
             If the input data does not match the expected shapes.
         """  # noqa: E501
-        branch_tree = np.atleast_1d(branch_tree)
-        branch_list = np.atleast_2d(branch_list)
-        assert branch_tree.ndim == 1 and branch_tree.size == branch_list.shape[0], (
-            "branches_tree must be a 1D array of shape (B,) where B is the number of branches. "
-        )
+        branch_tree = as_int_1d(branch_tree)
+        branch_list = as_int_pairs(branch_list)
+
         if branch_dirs is not None:
-            branch_dirs = np.atleast_1d(branch_dirs)
+            branch_dirs = as_bool_1d(branch_dirs)
             assert branch_tree.shape == branch_dirs.shape, "branches_tree and branches_dirs must have the same shape."
 
         #: The tree structure of the branches as a 1D vector.
@@ -448,7 +409,7 @@ class VTree(VGraph):
 
         super().__init__(
             branch_list,
-            geometric_data,
+            geodata,
             node_attr=node_attr,
             branch_attr=branch_attr,
             node_count=node_count,
@@ -506,7 +467,7 @@ class VTree(VGraph):
             self._branch_list.copy(),
             self._branch_tree.copy(),
             self._branch_dir.copy() if self._branch_dir is not None else None,
-            [gdata.copy(None) for gdata in self._geometric_data],
+            self._geodata.copy() if self._geodata is not None else None,
             node_attr=self._node_attr.copy() if self._node_attr is not None else None,
             branch_attr=self._branch_attr.copy() if self._branch_attr is not None else None,
             node_count=self._node_count,
@@ -548,7 +509,7 @@ class VTree(VGraph):
             branch_list=graph._branch_list,
             branch_tree=branch_tree,
             branch_dirs=branch_dirs,
-            geometric_data=graph._geometric_data,
+            geodata=graph._geodata,
             node_attr=graph._node_attr,
             branch_attr=graph._branch_attr,
             node_count=graph.node_count,
@@ -560,7 +521,7 @@ class VTree(VGraph):
 
     def save(
         self,
-        filename: Optional[str | Path] = None,
+        filename: str | Path | None = None,
         *,
         on_exists: Literal["raise", "warn", "skip", "overwrite"] = "warn",
     ) -> NumpyDict:
@@ -568,9 +529,9 @@ class VTree(VGraph):
 
         The tree is saved as a dictionary with the following keys:
             - ``branch_list``: The list of branches in the graph as a 2D array of shape (B, 2) where B is the number of branches. Each row contains the indices of the nodes connected by each branch.
-            - ``geometric_data``: The geometric data associated with the graph as a list of dictionaries.
             - ``node_attr``: The attributes of the nodes in the graph as a dictionary.
             - ``branch_attr``: The attributes of the branches in the graph as a dictionary.
+            - ``geodata``: The geometric data associated with the graph as a dictionary.
             - ``branch_tree``: The tree structure of the branches as a 1D array.
             - ``branch_dirs``: The direction of the branches as a 1D array.
 
@@ -607,15 +568,11 @@ class VTree(VGraph):
         VTree
             The Tree object loaded from the file.
         """
-        if isinstance(filename, (str, Path)):
-            data = load_numpy_dict(filename)
-        else:
-            data = filename
-
+        out = {}
         return cls.from_graph(
-            VGraph.load(data, check_integrity=False),  # type: ignore
-            data["branch_tree"],  # type: ignore
-            data["branch_dirs"] if not np.all(data["branch_dirs"]) else None,  # type: ignore
+            VGraph.load(filename, check_integrity=False, out=out),  # type: ignore
+            out["branch_tree"],  # type: ignore
+            out["branch_dirs"] if not np.all(out["branch_dirs"]) else None,  # type: ignore
             copy=False,
             check_integrity=check_integrity,
         )
@@ -623,7 +580,7 @@ class VTree(VGraph):
     @classmethod
     def empty(cls) -> VTree:
         """Create an empty tree."""
-        return cls(np.empty((0, 2), dtype=int), np.empty(0, dtype=int), None, [], node_count=0, check_integrity=False)
+        return cls.from_graph(VGraph.empty(), np.empty(0, dtype=int), None, copy=False, check_integrity=False)
 
     @classmethod
     def empty_like(cls, other: Self) -> Self:
@@ -632,7 +589,7 @@ class VTree(VGraph):
         return super().empty_like(other)
 
     @classmethod
-    def _empty_like_kwargs(cls, other: Self) -> Dict[str, Any]:
+    def _empty_like_kwargs(cls, other: Self) -> dict[str, Any]:
         return super()._empty_like_kwargs(other) | {"branch_tree": np.empty(0, dtype=int), "branch_dirs": None}
 
     def subtree(self, branch_ids: BranchIndicesLike, check: bool = True) -> VTree:
@@ -690,14 +647,14 @@ class VTree(VGraph):
         ValueError
             If the branch list is not correctly formatted.
         """  # noqa: E501
-        branches: List[List[int]] = []
-        branch_parents: List[int] = []
+        branches: list[list[int]] = []
+        branch_parents: list[int] = []
         branch_list = re.sub(r"\s+", "", branch_list)
 
         # TODO: Add support for node labelling (e.g. "A➔B➔C")
-        node_type: Optional[Literal["label", "index"]] = None
+        node_type: Literal["label", "index"] | None = None
         node_count = 0
-        node_labelling: Dict[str, int] = {}
+        node_labelling: dict[str, int] = {}
 
         def node_idx(node_str: str, branch_str: str) -> int:
             nonlocal node_type, node_count
@@ -786,8 +743,8 @@ class VTree(VGraph):
     @overload
     def branch_dirs(self, branch_ids: BranchIndex) -> bool: ...
     @overload
-    def branch_dirs(self, branch_ids: Optional[BranchIndices] = None) -> npt.NDArray[np.bool_]: ...
-    def branch_dirs(self, branch_ids: Optional[BranchIndicesLike] = None) -> bool | npt.NDArray[np.bool_]:
+    def branch_dirs(self, branch_ids: BranchIndices | None = None) -> npt.NDArray[np.bool_]: ...
+    def branch_dirs(self, branch_ids: BranchIndicesLike | None = None) -> bool | npt.NDArray[np.bool_]:
         """Return the direction of the given branch(es).
 
         If ``True``, the tail node is the first of  ``tree.branch_list[branch_ids]`` and the head node is the second.
@@ -852,12 +809,12 @@ class VTree(VGraph):
             return np.isin(np.arange(self.branch_count), np.unique(self._branch_tree), assume_unique=True, invert=True)
         return np.setdiff1d(np.arange(self.branch_count), self._branch_tree)
 
-    def tree_branch_list(self) -> npt.NDArray[np.int_]:
+    def tree_branch_list(self) -> IntPairArray:
         """Return the list of branches of the tree.
 
         Returns
         -------
-        npt.NDArray[np.int_]
+        IntPairArray
             The list of branches of the tree.
         """
         if self._branch_dir is None:
@@ -930,8 +887,8 @@ class VTree(VGraph):
     @overload
     def branch_has_successors(self, branch_id: BranchIndex) -> bool: ...
     @overload
-    def branch_has_successors(self, branch_id: Optional[BranchIndices]) -> npt.NDArray[np.bool_]: ...
-    def branch_has_successors(self, branch_id: Optional[BranchIndicesLike]) -> bool | npt.NDArray[np.bool_]:
+    def branch_has_successors(self, branch_id: BranchIndices | None) -> npt.NDArray[np.bool_]: ...
+    def branch_has_successors(self, branch_id: BranchIndicesLike | None) -> bool | npt.NDArray[np.bool_]:
         """Check if the given branch(es) have successors.
 
         Parameters
@@ -951,8 +908,8 @@ class VTree(VGraph):
     @overload
     def branch_distance_to_root(self, branch_id: BranchIndex) -> int: ...
     @overload
-    def branch_distance_to_root(self, branch_id: Optional[BranchIndices] = None) -> npt.NDArray[np.int_]: ...
-    def branch_distance_to_root(self, branch_id: Optional[BranchIndicesLike] = None) -> int | npt.NDArray[np.int_]:
+    def branch_distance_to_root(self, branch_id: BranchIndices | None = None) -> npt.NDArray[np.int_]: ...
+    def branch_distance_to_root(self, branch_id: BranchIndicesLike | None = None) -> int | npt.NDArray[np.int_]:
         """Return the distance of the given branch(es) to the root.
 
         Roots branches have a distance of 0.
@@ -986,12 +943,12 @@ class VTree(VGraph):
                 dist[non_root_b] += 1
             return dist[0] if is_single else dist
 
-    def branch_ids_by_subtree(self) -> List[npt.NDArray[np.int_]]:
+    def branch_ids_by_subtree(self) -> list[npt.NDArray[np.int_]]:
         """Return the indices of the branches of each subtree.
 
         Returns
         -------
-        List[np.ndarray]
+        list[np.ndarray]
             The indices of the branches of each subtree.
         """
         subtrees = []
@@ -1029,12 +986,12 @@ class VTree(VGraph):
             labels[branches_ids] = i
         return labels
 
-    def split_subtrees(self) -> List[VTree]:
+    def split_subtrees(self) -> list[VTree]:
         """Split the tree into subtrees.
 
         Returns
         -------
-        List[VTree]
+        list[VTree]
             The list of subtrees.
         """
         return [self.subtree(branch_ids) for branch_ids in self.branch_ids_by_subtree()]
@@ -1042,8 +999,8 @@ class VTree(VGraph):
     @overload
     def branch_head(self, branch_id: BranchIndex) -> int: ...
     @overload
-    def branch_head(self, branch_id: Optional[BranchIndices] = None) -> npt.NDArray[np.int_]: ...
-    def branch_head(self, branch_id: Optional[BranchIndicesLike] = None) -> int | npt.NDArray[np.int_]:
+    def branch_head(self, branch_id: BranchIndices | None = None) -> npt.NDArray[np.int_]: ...
+    def branch_head(self, branch_id: BranchIndicesLike | None = None) -> int | npt.NDArray[np.int_]:
         """Return the head node(s) of the given branch(es).
 
         Parameters
@@ -1073,8 +1030,8 @@ class VTree(VGraph):
     @overload
     def branch_tail(self, branch_id: BranchIndex) -> int: ...
     @overload
-    def branch_tail(self, branch_id: Optional[BranchIndices] = None) -> npt.NDArray[np.int_]: ...
-    def branch_tail(self, branch_id: Optional[BranchIndicesLike] = None) -> int | npt.NDArray[np.int_]:
+    def branch_tail(self, branch_id: BranchIndices | None = None) -> npt.NDArray[np.int_]: ...
+    def branch_tail(self, branch_id: BranchIndicesLike | None = None) -> int | npt.NDArray[np.int_]:
         """Return the tail node(s) of the given branch(es).
 
         Parameters
@@ -1102,7 +1059,7 @@ class VTree(VGraph):
 
     def walk_branch_ids(
         self,
-        root_branch_id: Optional[BranchIndicesLike] = None,
+        root_branch_id: BranchIndicesLike | None = None,
         *,
         traversal: Literal["dfs", "bfs"] = "bfs",
         ignore_provided_id=True,
@@ -1125,7 +1082,7 @@ class VTree(VGraph):
 
         Returns
         -------
-        Generator[Tuple[int, int]]
+        Generator[tuple[int, int]]
             A generator that yields the indices of the child branches.
         """
         if root_branch_id is None:
@@ -1188,26 +1145,26 @@ class VTree(VGraph):
     @overload
     def crossing_nodes_ids(
         self,
-        branch_ids: Optional[BranchIndicesLike] = None,
+        branch_ids: BranchIndicesLike | None = None,
         *,
         return_branch_ids: Literal[False] = False,
         only_traversing: bool = True,
-    ) -> NodeIndices: ...
+    ) -> Int1DArray: ...
     @overload
     def crossing_nodes_ids(
         self,
-        branch_ids: Optional[BranchIndicesLike] = None,
+        branch_ids: BranchIndicesLike | None = None,
         *,
         return_branch_ids: Literal[True],
         only_traversing: bool = True,
-    ) -> Tuple[NodeIndices, List[Dict[NodeIndex, BranchIndices]]]: ...
+    ) -> tuple[Int1DArray, list[dict[int, Int1DArray]]]: ...
     def crossing_nodes_ids(
         self,
-        branch_ids: Optional[BranchIndicesLike] = None,
+        branch_ids: BranchIndicesLike | None = None,
         *,
         return_branch_ids: bool = False,
         only_traversing: bool = True,
-    ) -> NodeIndices | Tuple[NodeIndices, List[Dict[NodeIndex, BranchIndices]]]:
+    ) -> Int1DArray | tuple[Int1DArray, list[dict[int, Int1DArray]]]:
         """Return the indices of the crossing nodes.
 
         Crossing nodes are nodes with two or more incoming branches with successors.
@@ -1227,10 +1184,10 @@ class VTree(VGraph):
 
         Returns
         -------
-        np.ndarray
+        Int1DArray
             The indices of the crossing nodes.
 
-        List[Dict[int, np.ndarray]]
+        list[dict[int, Int1DArray]]
             For each crossing nodes, a dictionary containing the indices of the incoming branches (as key) and their successors (as value).
         """  # noqa: E501
         crossing_candidates = np.argwhere(self.node_indegree() >= 2).flatten()
@@ -1252,10 +1209,10 @@ class VTree(VGraph):
                     if incoming_branches_with_successors[0] != -1 or n > 2:
                         crossings.append(node_id)
                         if return_branch_ids:
-                            branches = {}
-                            outgoing_branch_anc = self.branch_tree[outgoing_branches]
+                            branches: dict[int, Int1DArray] = {}
+                            outgoing_branch_anc: Int1DArray = self.branch_tree[outgoing_branches]
                             for b in incoming_branches_with_successors:
-                                branches[b] = outgoing_branches[np.argwhere(outgoing_branch_anc == b).flatten()]
+                                branches[int(b)] = outgoing_branches[np.argwhere(outgoing_branch_anc == b).flatten()]
                             crossing_branches.append(branches)
             crossings = np.array(crossings, dtype=int)
         else:
@@ -1266,7 +1223,8 @@ class VTree(VGraph):
                 crossings = [c for c, b in zip(crossings, crossing_incoming_branches, strict=True) if len(b) > 0]
                 crossing_incoming_branches = [b for b in crossing_incoming_branches if len(b) > 0]
             crossing_branches = [
-                {b: self.branch_successors(b, max_depth=1) for b in branches} for branches in crossing_incoming_branches
+                {int(b): self.branch_successors(b, max_depth=1) for b in branches}
+                for branches in crossing_incoming_branches
             ]
         crossings = np.array(crossings, dtype=int)
         return (crossings, crossing_branches) if return_branch_ids else crossings
@@ -1288,7 +1246,7 @@ class VTree(VGraph):
         branch_list = self.tree_branch_list()
         return np.argwhere(np.isin(branch_list[:, 1], node_id)).flatten()
 
-    def node_indegree(self, node_id: Optional[NodeIndicesLike] = None) -> int | npt.NDArray[np.int_]:
+    def node_indegree(self, node_id: NodeIndicesLike | None = None) -> int | npt.NDArray[np.int_]:
         """Return the indegree of the given node(s).
 
         Parameters
@@ -1308,7 +1266,7 @@ class VTree(VGraph):
             node_id = self.as_node_ids(node_id)
             return np.any(node_id[:, None] == branch_list[None, :, 1], axis=1) * 1
 
-    def node_outgoing_branches(self, node_id: NodeIndicesLike) -> npt.NDArray[np.int_]:
+    def node_outgoing_branches(self, node_id: NodeIndicesLike) -> Int1DArray:
         """Return the outgoing_branches branches of the given node.
 
         Parameters
@@ -1325,7 +1283,11 @@ class VTree(VGraph):
         node_id = self.as_node_ids(node_id)
         return np.argwhere(np.isin(branch_list[:, 0], np.asarray(node_id))).flatten()
 
-    def node_outdegree(self, node_id: Optional[NodeIndicesLike] = None) -> int | npt.NDArray[np.int_]:
+    @overload
+    def node_outdegree(self, node_id: NodeIndex) -> int: ...
+    @overload
+    def node_outdegree(self, node_id: NodeIndices | None = None) -> Int1DArray: ...
+    def node_outdegree(self, node_id: NodeIndicesLike | None = None) -> int | Int1DArray:
         """Return the outdegree of the given node(s).
 
         Parameters
@@ -1398,8 +1360,8 @@ class VTree(VGraph):
     @overload
     def node_distance_to_root(self, node_id: NodeIndex) -> int: ...
     @overload
-    def node_distance_to_root(self, node_id: Optional[NodeIndices] = None) -> npt.NDArray[np.int_]: ...
-    def node_distance_to_root(self, node_id: Optional[NodeIndicesLike] = None) -> int | npt.NDArray[np.int_]:
+    def node_distance_to_root(self, node_id: NodeIndices | None = None) -> npt.NDArray[np.int_]: ...
+    def node_distance_to_root(self, node_id: NodeIndicesLike | None = None) -> int | npt.NDArray[np.int_]:
         """Return the distance between the given node(s) and the root node.
 
         Parameters
@@ -1465,14 +1427,14 @@ class VTree(VGraph):
     @overload
     def passing_nodes_with_branch_index(
         self, *, return_branch_direction: Literal[False] = False, exclude_loop: bool = True
-    ) -> tuple[Indices, Indices]: ...
+    ) -> tuple[Int1DArray, Int1DArray]: ...
     @overload
     def passing_nodes_with_branch_index(
         self, *, return_branch_direction: Literal[True], exclude_loop: bool = True
-    ) -> tuple[Indices, Indices, Bool1DArray]: ...
+    ) -> tuple[Int1DArray, Int1DArray, BoolPairArray]: ...
     def passing_nodes_with_branch_index(
         self, *, return_branch_direction: bool = False, exclude_loop: bool = True
-    ) -> tuple[Indices, Indices] | tuple[Indices, Indices, Bool1DArray]:
+    ) -> tuple[Int1DArray, Int1DArray] | tuple[Int1DArray, Int1DArray, BoolPairArray]:
         """Return the indices of the nodes that are connected to exactly two branches along with the indices of these branches.
 
         Parameters
@@ -1505,7 +1467,7 @@ class VTree(VGraph):
 
         passing_branch_list = self._branch_list[passing_branch[:, 0]]  # Shape (N, 2)
         if self._branch_dir is not None:
-            passing_branch_dirs = self._branch_dir[passing_branch]  # Shape (N,)
+            passing_branch_dirs = self._branch_dir[passing_branch]  # Shape (N,2)
             inverted_inc_branch = ~passing_branch_dirs[:, 0]
             passing_branch_list[inverted_inc_branch] = passing_branch_list[inverted_inc_branch][:, ::-1]
             passing_branch_dirs[:, 0] = ~passing_branch_dirs[:, 0]  # Invert the direction of the incoming branch
@@ -1818,18 +1780,18 @@ class VTree(VGraph):
     def split_node(
         self,
         node: NodeIndex,
-        branch_connectivity: List[List[int]],
+        branch_connectivity: list[list[int]],
         *,
         inplace=False,
         return_node_ids: Literal[False] = False,
     ) -> Self: ...
     @overload
     def split_node(
-        self, node: NodeIndex, branch_connectivity: List[List[int]], *, inplace=False, return_node_ids: Literal[True]
-    ) -> Tuple[Self, npt.NDArray[np.int32]]: ...
+        self, node: NodeIndex, branch_connectivity: list[list[int]], *, inplace=False, return_node_ids: Literal[True]
+    ) -> tuple[Self, Int1DArray]: ...
     def split_node(
-        self, node: NodeIndex, branch_connectivity: List[List[int]], *, inplace=False, return_node_ids: bool = False
-    ) -> Self | Tuple[Self, npt.NDArray[np.int32]]:
+        self, node: NodeIndex, branch_connectivity: list[list[int]], *, inplace=False, return_node_ids: bool = False
+    ) -> Self | tuple[Self, Int1DArray]:
         """Split a node into multiple nodes according to the given branch connectivity.
 
         Parameters
@@ -1837,7 +1799,7 @@ class VTree(VGraph):
         node_id : int
             The index of the node to split.
 
-        branch_connectivity : List[List[int]]
+        branch_connectivity : list[list[int]]
             A list of lists, where each sublist contains the indices of the branches that will stay connected together through a new node.
 
         inplace : bool, optional
@@ -1890,7 +1852,7 @@ class VTree(VGraph):
         *,
         quietly_ignore_invalid_nodes=False,
         inplace=False,
-        incident_branches: Optional[IntPairArrayLike] = None,
+        incident_branches: IntPairArrayLike | None = None,
     ) -> Self:
         """Fuse nodes connected to exactly two branches.
 
@@ -1958,17 +1920,17 @@ class VTree(VGraph):
         branch_tree = branch_tree[ancestors_lookup]
 
         # === Apply branch deletion to branch tree ===
-        del_lookup = add_empty_to_lookup(del_lookup, increment_index=False)
+        del_lookup = add_empty_to_lookup(as_int_1d(del_lookup), increment_index=False)
         tree._branch_tree = np.delete(del_lookup[branch_tree + 1], del_branch)
         return tree
 
     def merge_consecutive_branches(
         self,
         branch_pairs: IntPairArrayLike,
-        junction_nodes: Optional[Int1DArrayLike] = None,
+        junction_nodes: Int1DArrayLike | None = None,
         *,
         remove_orphan_nodes: bool = True,
-        quietly_ignore_invalid_pairs: Optional[bool] = False,
+        quietly_ignore_invalid_pairs: bool | None = False,
         inplace=False,
     ) -> VTree:
         """Merge consecutive branches in the tree.
@@ -2069,7 +2031,7 @@ class VTree(VGraph):
         self,
         clusters: Iterable[Iterable[int]],
         *,
-        nodes_weight: Optional[npt.NDArray[np.float32]] = None,
+        nodes_weight: npt.NDArray[np.float32] | None = None,
         inplace=False,
         assume_reduced=False,
         return_branch_reindex_lookup: Literal[False] = False,
@@ -2079,7 +2041,7 @@ class VTree(VGraph):
         self,
         clusters: Iterable[Iterable[int]],
         *,
-        nodes_weight: Optional[npt.NDArray[np.float32]] = None,
+        nodes_weight: npt.NDArray[np.float32] | None = None,
         inplace=False,
         assume_reduced=False,
         return_branch_reindex_lookup: Literal[True],
@@ -2088,7 +2050,7 @@ class VTree(VGraph):
         self,
         clusters: Iterable[Iterable[int]],
         *,
-        nodes_weight: Optional[npt.NDArray[np.float32]] = None,
+        nodes_weight: npt.NDArray[np.float32] | None = None,
         inplace=False,
         assume_reduced=False,
         return_branch_reindex_lookup: bool = False,
@@ -2165,7 +2127,7 @@ class VTree(VGraph):
         self,
         branch_id: int,
         split_curve_id: Int1DArrayLike | Float1DArrayLike,
-        split_coord: Optional[PointArrayLike] = None,
+        split_coord: PointArrayLike | None = None,
         *,
         return_branch_ids: Literal[False] = False,
         return_node_ids: Literal[False] = False,
@@ -2176,44 +2138,44 @@ class VTree(VGraph):
         self,
         branch_id: int,
         split_curve_id: Int1DArrayLike | Float1DArrayLike,
-        split_coord: Optional[PointArrayLike] = None,
+        split_coord: PointArrayLike | None = None,
         *,
         return_branch_ids: Literal[True],
         return_node_ids: Literal[False] = False,
         inplace=False,
-    ) -> Tuple[Self, npt.NDArray[np.int32]]: ...
+    ) -> tuple[Self, Int1DArray]: ...
     @overload
     def split_branch(
         self,
         branch_id: int,
         split_curve_id: Int1DArrayLike | Float1DArrayLike,
-        split_coord: Optional[PointArrayLike] = None,
+        split_coord: PointArrayLike | None = None,
         *,
         return_branch_ids: Literal[False] = False,
         return_node_ids: Literal[True],
         inplace=False,
-    ) -> Tuple[Self, npt.NDArray[np.int32]]: ...
+    ) -> tuple[Self, Int1DArray]: ...
     @overload
     def split_branch(
         self,
         branch_id: int,
         split_curve_id: Int1DArrayLike | Float1DArrayLike,
-        split_coord: Optional[PointArrayLike] = None,
+        split_coord: PointArrayLike | None = None,
         *,
         return_branch_ids: Literal[True],
         return_node_ids: Literal[True],
         inplace=False,
-    ) -> Tuple[Self, npt.NDArray[np.int32], npt.NDArray[np.int32]]: ...
+    ) -> tuple[Self, Int1DArray, Int1DArray]: ...
     def split_branch(
         self,
         branch_id: int,
         split_curve_id: Int1DArrayLike | Float1DArrayLike,
-        split_coord: Optional[PointArrayLike] = None,
+        split_coord: PointArrayLike | None = None,
         *,
         return_branch_ids=False,
         return_node_ids=False,
         inplace=False,
-    ) -> Self | Tuple[Self, npt.NDArray[np.int_]] | Tuple[Self, npt.NDArray[np.int_], npt.NDArray[np.int_]]:
+    ) -> Self | tuple[Self, Int1DArray] | tuple[Self, Int1DArray, Int1DArray]:
         """Split the given branch at the given node.
 
         Parameters
@@ -2296,10 +2258,10 @@ class VTree(VGraph):
 
     def branches(
         self,
-        ids: Optional[BranchIndicesLike] = None,
+        ids: BranchIndicesLike | None = None,
         /,
         *,
-        filter: Optional[Literal["orphan", "endpoint", "non-endpoint"]] = None,
+        filter: Literal["orphan", "endpoint", "non-endpoint"] | None = None,
         dynamic_iterator: bool = False,
     ) -> Generator[VTreeBranch]:
         """Iterate over the branches of a tree, encapsulated in :class:`VTreeBranch` objects.
@@ -2345,7 +2307,7 @@ class VTree(VGraph):
             yield VTreeBranch(self, b)
 
     def walk_branches(
-        self, root_branch_id: Optional[int] = None, traversal: Literal["dfs", "bfs"] = "bfs", dynamic=False
+        self, root_branch_id: int | None = None, traversal: Literal["dfs", "bfs"] = "bfs", dynamic=False
     ) -> Generator[VTreeBranch]:
         """Create a walker object to traverse the tree from the given node.
 
@@ -2398,7 +2360,7 @@ class VTree(VGraph):
             yield VTreeNode(self, n)
 
     def walk_nodes(
-        self, node_id: Optional[NodeIndicesLike] = None, traversal: Literal["dfs", "bfs"] = "bfs"
+        self, node_id: NodeIndicesLike | None = None, traversal: Literal["dfs", "bfs"] = "bfs"
     ) -> Generator[VTreeNode]:
         """Create a walker object to traverse the tree from the given node.
 
@@ -2433,24 +2395,24 @@ class VTree(VGraph):
 
     def nodes(
         self,
-        node_ids: Optional[NodeIndicesLike] = None,
+        node_ids: NodeIndicesLike | None = None,
         /,
         *,
-        only_degree: Optional[Int1DArrayLike] = None,
-        only_outdegree: Optional[Int1DArrayLike] = None,
+        only_degree: Int1DArrayLike | None = None,
+        only_outdegree: Int1DArrayLike | None = None,
         dynamic_iterator: bool = False,
     ) -> Generator[VTreeNode]:
         """Iterate over the nodes of the tree encapsulated in :class:`VTreeNode` objects.
 
         Parameters
         ----------
-        ids : Optional[int  |  npt.ArrayLike[int]], optional
+        ids : int  |  npt.ArrayLike[int] | None, optional
             The indices of the nodes to iterate over. If None, iterate over all the nodes.
 
-        only_degree : Optional[int  |  npt.ArrayLike[np.int_]], optional
+        only_degree : int  |  npt.ArrayLike[np.int_] | None, optional
             If provided, only iterate over the nodes with the given total degree.
 
-        only_outdegree : Optional[int  |  npt.ArrayLike[np.int_]], optional
+        only_outdegree : int  |  npt.ArrayLike[np.int_] | None, optional
             If provided, only iterate over the nodes with the given outdegree.
 
         dynamic_iterator : bool, optional

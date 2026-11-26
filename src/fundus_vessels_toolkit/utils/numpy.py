@@ -1,14 +1,14 @@
 from __future__ import annotations
 
-from typing import Literal, Optional, Tuple
+from collections.abc import Sequence
+from typing import Any, Literal, Optional, Tuple
 
 import numpy as np
 import numpy.typing as npt
+from glakit.typing import Bool2DArray
 
-from fundus_toolkits.utils.typing import Bool2DArray
 
-
-def readonly(arr: npt.NDArray) -> npt.NDArray:
+def readonly[T: np.ndarray](arr: T) -> T:
     arr.setflags(write=False)
     return arr
 
@@ -29,7 +29,7 @@ def np_isin_sorted(a, b, *, invert=False):
         return isin if not invert else not isin
 
 
-def array_list_is_equal(a: list[npt.NDArray | None], b: list[npt.NDArray | None]) -> bool:
+def array_list_is_equal(a: Sequence[npt.NDArray | None], b: Sequence[npt.NDArray | None]) -> bool:
     """
     Check if two lists of numpy arrays are equal in shape and content.
     Parameters
@@ -91,7 +91,7 @@ def np_cross_2d(a: npt.NDArray, b: npt.NDArray) -> npt.NDArray:
     return a[..., 0] * b[..., 1] - a[..., 1] * b[..., 0]
 
 
-def np_first_true(arr: npt.NDArray[np.bool_]) -> Optional[np.intp]:
+def np_first_true(arr: npt.NDArray[np.bool_]) -> np.intp | None:
     """
     Return the index of the first true element in a boolean array, or None if there are no true elements.
 
@@ -101,7 +101,7 @@ def np_first_true(arr: npt.NDArray[np.bool_]) -> Optional[np.intp]:
         The input array.
     Returns
     -------
-    Optional[np.intp]:
+    np.intp | None:
         The index of the first true element, or None if there are no true elements.
     """
     arr = arr.flatten()
@@ -206,7 +206,7 @@ def np_group_by(array: npt.NDArray, keys: npt.NDArray) -> list[tuple[npt.NDArray
     return [(unique_keys[i], array[inverse_indices == i]) for i in range(len(unique_keys))]
 
 
-def np_groupby_mean(array: npt.NDArray, keys: npt.NDArray, n: Optional[int] = None) -> npt.NDArray:
+def np_groupby_mean(array: npt.NDArray, keys: npt.NDArray, n: int | np.integer[Any] | None = None) -> npt.NDArray:
     """
     Group the elements of an array by keys and compute the mean of each group.
 
@@ -224,7 +224,7 @@ def np_groupby_mean(array: npt.NDArray, keys: npt.NDArray, n: Optional[int] = No
     """
     assert array.shape[0] == keys.shape[0], "array and keys must have the same length."
     if n is None:
-        n: int = keys.max() + 1
+        n = int(keys.max() + 1)
     means = np.zeros((n,), dtype=array.dtype)
     np.add.at(means, keys, array)
     counts = np.bincount(keys, minlength=n)
@@ -232,7 +232,7 @@ def np_groupby_mean(array: npt.NDArray, keys: npt.NDArray, n: Optional[int] = No
     return means
 
 
-def np_groupby_argmax(array: npt.NDArray, keys: npt.NDArray, n: Optional[int] = None) -> npt.NDArray:
+def np_groupby_argmax(array: npt.NDArray, keys: npt.NDArray, n: int | None = None) -> npt.NDArray:
     """
     Group the elements of an array by keys and compute the index of the maximum element of each group.
 
@@ -348,6 +348,9 @@ def as_1d_array(data: npt.ArrayLike, *, dtype=None) -> Tuple[npt.NDArray, bool]:
     raise ValueError(f"Impossible to convert {data} to a 1D vector.")
 
 
+type UINT_DTYPE = np.uint8 | np.uint16 | np.uint32 | np.uint64
+
+
 class Sparse2DAccessor[T: np.generic, K: np.generic]:
     def __init__(self, idxs: npt.NDArray[K], values: npt.NDArray[T]) -> None:
         assert idxs.ndim == 2, "idxs must be a 2D array of indices."
@@ -379,8 +382,8 @@ class Sparse2DAccessor[T: np.generic, K: np.generic]:
         return out
 
     @classmethod
-    def from_array[k: np.uint, t: np.generic](
-        cls, array: npt.NDArray[t], idxs: Optional[npt.NDArray[k]] = None, mask: Optional[npt.NDArray[np.bool_]] = None
+    def from_array[k: UINT_DTYPE, t: np.generic](
+        cls, array: npt.NDArray[t], idxs: npt.NDArray[k] | None = None, mask: npt.NDArray[np.bool_] | None = None
     ) -> Sparse2DAccessor[t, k]:
         if idxs is None:
             INVALID = np.iinfo(np.uint32).max
@@ -395,7 +398,7 @@ class Sparse2DAccessor[T: np.generic, K: np.generic]:
             mask_ = mask
         return cls(idxs_, array[mask_])  # type: ignore[return-value]
 
-    class KeyGen[k: np.uint]:
+    class KeyGen[k: UINT_DTYPE]:
         def __init__(self, idxs: npt.NDArray[k]) -> None:
             self.idxs = idxs
 
@@ -407,7 +410,7 @@ class Sparse2DAccessor[T: np.generic, K: np.generic]:
         return self._key_gen
 
 
-class Sparse2DAccKey[K: np.uint]:
+class Sparse2DAccKey[K: UINT_DTYPE]:
     def __init__(self, idxs: npt.NDArray[K], has_null: bool = True) -> None:
         self.idxs = idxs
         if has_null is True:

@@ -74,7 +74,7 @@ class NodeMapping:
 class EditPath(NamedTuple):
     node_map: NodeMapping
     cost: float
-    parent: Optional[Self] = None
+    parent: Self | None = None
 
     def is_complete(self) -> bool:
         return all(len(_) == 0 for _ in self.node_map.pending_nodes())

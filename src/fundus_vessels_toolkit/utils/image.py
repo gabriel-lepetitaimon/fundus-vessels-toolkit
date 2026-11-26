@@ -37,7 +37,7 @@ def crop_pad_center(img: npt.NDArray, shape: Tuple[int, ...]) -> npt.NDArray:
     return out
 
 
-def rotate(image: cvt.MatLike, angle: float, interpolation: Optional[bool] = None) -> cvt.MatLike:
+def rotate(image: cvt.MatLike, angle: float, interpolation: bool | None = None) -> cvt.MatLike:
     """Rotate an image by a given angle.
 
     Parameters
@@ -82,7 +82,7 @@ def rotate(image: cvt.MatLike, angle: float, interpolation: Optional[bool] = Non
     return image
 
 
-def resize(image: cvt.MatLike, size: Tuple[int, int], interpolation: Optional[bool] = None) -> cvt.MatLike:
+def resize(image: cvt.MatLike, size: Tuple[int, int], interpolation: bool | None = None) -> cvt.MatLike:
     """Resize an image to a given size.
 
     Parameters
@@ -91,7 +91,7 @@ def resize(image: cvt.MatLike, size: Tuple[int, int], interpolation: Optional[bo
         The image to resize.
     size : Tuple[int, int]
         The size to which the image should be resized as (height, width).
-    interpolation : Optional[bool], optional
+    interpolation : bool | None, optional
         Wether to use interpolation or not:
         - if False, the image is resized using the nearest neighbor interpolation;
         - if True, the image is resized using the linear interpolation for upscaling and the area interpolation for down-sampling;

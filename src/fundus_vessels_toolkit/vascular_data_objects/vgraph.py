@@ -4,7 +4,6 @@ __all__ = ["VGraph"]
 
 import itertools
 import re
-import warnings
 from pathlib import Path
 from typing import (
     Any,
@@ -13,7 +12,6 @@ from typing import (
     Iterable,
     Literal,
     Mapping,
-    Optional,
     Self,
     Sequence,
     Type,
@@ -25,10 +23,16 @@ from weakref import WeakSet
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
-
-from fundus_toolkits.transform import Transform
-from fundus_toolkits.utils.geometric import Point, Rect
-from fundus_toolkits.utils.typing import (
+from glakit.geometry import (
+    IntPoint,
+    IntPointArray,
+    IntRect,
+    Point,
+    PointArray,
+    PointArrayLike,
+    as_points,
+)
+from glakit.typing import (
     Bool1DArray,
     Bool2DArray,
     Float1DArrayLike,
@@ -41,12 +45,13 @@ from fundus_toolkits.utils.typing import (
     IntPair,
     IntPairArray,
     IntPairArrayLike,
-    PointArray,
-    PointArrayLike,
+    as_float_1d,
     as_float_pairs,
+    as_int_1d,
     as_int_pairs,
-    as_points,
 )
+
+from fundus_toolkits.transform import Transform
 
 from ..utils.bezier import BSpline
 from ..utils.cluster import reduce_chains, reduce_clusters
@@ -62,7 +67,7 @@ from ..utils.lookup_array import (
 )
 from ..utils.pandas import DFSetterAccessor
 from .vbranch_geodata import T_VBranchGeoData, VBranchGeoDescriptor
-from .vgeometric_data import VBranchGeoData, VBranchGeoDataKey, VGeometricData
+from .vgeodata import VBranchGeoData, VBranchGeoDataKey, VGeometricData
 
 
 ########################################################################################################################
@@ -152,7 +157,7 @@ class VGraphNode:
     def adjacent_branches(self, id: None = None) -> Generator[VGraphBranch, None, None]: ...
     @overload
     def adjacent_branches(self, id: int) -> VGraphBranch: ...
-    def adjacent_branches(self, id: Optional[int] = None) -> Iterable[VGraphBranch] | VGraphBranch:
+    def adjacent_branches(self, id: int | None = None) -> Iterable[VGraphBranch] | VGraphBranch:
         """Return the branches incident to this node.
 
         ..warning::
@@ -169,7 +174,7 @@ class VGraphNode:
                 )
             return VGraphBranch(self.__graph, int(branch_ids[id]))
         else:
-            return (VGraphBranch(self.__graph, i) for i in branch_ids)
+            return (VGraphBranch(self.__graph, int(i)) for i in branch_ids)
 
     @property
     def degree(self) -> int:
@@ -195,42 +200,33 @@ class VGraphNode:
         )
 
     @overload
-    def tips_geodata(self, attrs: VBranchGeoDataKey, geodata: VGeometricData | int = 0) -> npt.NDArray: ...
+    def tips_geodata(self, attrs: VBranchGeoDataKey) -> npt.NDArray: ...
     @overload
+    def tips_geodata(self, attrs: list[VBranchGeoDataKey] | None = None) -> Dict[str, npt.NDArray]: ...
     def tips_geodata(
-        self, attrs: Optional[list[VBranchGeoDataKey]] = None, geodata: VGeometricData | int = 0
-    ) -> Dict[str, npt.NDArray]: ...
-    def tips_geodata(
-        self,
-        attrs: Optional[VBranchGeoDataKey | list[VBranchGeoDataKey]] = None,
-        geodata: VGeometricData | int = 0,
+        self, attrs: VBranchGeoDataKey | list[VBranchGeoDataKey] | None = None
     ) -> npt.NDArray | Dict[str, npt.NDArray]:
         if not self.is_valid():
             raise RuntimeError("The node has been removed from the graph.")
         if self._ibranch_ids is None:
             self._update_adjacent_branch_cache()
-        if not isinstance(geodata, VGeometricData):
-            geodata = self.__graph.geometric_data(geodata)
-        return geodata.tip_data(attrs, self._ibranch_ids, self._ibranch_dirs)
+        return self.__graph.geodata.tip_data(attrs, self._ibranch_ids, self._ibranch_dirs)
 
-    def tips_tangent(self, geodata: VGeometricData | int = 0, infer_from_nodes_if_missing=True) -> np.ndarray:
+    def tips_tangent(self) -> PointArray:
         if not self.is_valid():
             raise RuntimeError("The node has been removed from the graph.")
-        if self._ibranch_ids is None:
-            self._update_adjacent_branch_cache()
-        if not isinstance(geodata, VGeometricData):
-            geodata = self.__graph.geometric_data(geodata)
-        return geodata.tip_tangent(
-            self._ibranch_ids,
-            self._ibranch_dirs,
-            attr=VBranchGeoData.Fields.TIPS_TANGENT,
-            infer_from_nodes_if_missing=infer_from_nodes_if_missing,
-        )
+        branch_ids = self._ibranch_ids
+        branch_dirs = self._ibranch_dirs
+        if branch_ids is None or branch_dirs is None:
+            branch_ids, branch_dirs = self._update_adjacent_branch_cache()
+        return self.__graph.geodata.tip_tangent(branch_ids, first_tip=branch_dirs)
 
 
 NodeIndices: TypeAlias = Indices | pd.Series
-NodeIndex: TypeAlias = int
-NodeIndicesLike: TypeAlias = Sequence[VGraphNode] | VGraphNode | NodeIndices | NodeIndex | Bool1DArray
+NodeIndex: TypeAlias = int | np.integer[Any]
+NodeIndicesLike: TypeAlias = (
+    Sequence[NodeIndex] | Sequence[VGraphNode] | VGraphNode | NodeIndices | NodeIndex | Bool1DArray
+)
 
 
 class VGraphBranch:
@@ -239,7 +235,7 @@ class VGraphBranch:
     All their method and properties makes calls to :class:`VGraph` methods to generate their results.
     """
 
-    def __init__(self, graph: VGraph, id: int, nodes_id: Optional[IntPair] = None):
+    def __init__(self, graph: VGraph, id: int, nodes_id: IntPair | None = None):
         self.__graph = graph
         self._id = id
         graph._branch_refs.add(self)
@@ -314,55 +310,27 @@ class VGraphBranch:
         assert self.is_valid(), "The branch has been removed from the graph."
         return DFSetterAccessor(self.__graph.branch_attr, self._id)
 
-    def curve(self, geodata: VGeometricData | int = 0) -> PointArray:
+    def curve(self) -> IntPointArray:
         """Return the indices of the pixels forming the curve of the branch as a 2D array of shape (n, 2).
 
         This method is a shortcut to :meth:`VGeometricData.branch_curve`.
-
-        Parameters
-        ----------
-        geo_data : int, optional
-            The index of the geometrical_data, by default 0
-
-        Returns
-        -------
-        np.ndarray
-            The indices of the pixels forming the curve of the branch.
         """
         assert self.is_valid(), "The branch has been removed from the graph."
-        if not isinstance(geodata, VGeometricData):
-            geodata = self.graph.geometric_data(geodata)
-        return geodata.branch_curve(self._id)
+        return self.__graph.geodata.branch_curve(self._id)
 
-    def midpoint(self, geodata: VGeometricData | int = 0) -> Point:
+    def midpoint(self) -> IntPoint:
         """Return the middle point of the branch.
 
         This method is a shortcut to :meth:`VGeometricData.branch_midpoint`.
-
-        Parameters
-        ----------
-        geo_data : int, optional
-            The index of the geometrical_data, by default 0
-
-        Returns
-        -------
-        Point
-            The middle point of the branch.
         """
         assert self.is_valid(), "The branch has been removed from the graph."
-        if not isinstance(geodata, VGeometricData):
-            geodata = self.graph.geometric_data(geodata)
-        return geodata.branch_midpoint(self._id)
+        return self.__graph.geodata.branch_midpoint(self._id)
 
-    def bspline(self, geodata: VGeometricData | int = 0, fill: bool = False) -> BSpline:
+    def bspline(self, fill: bool = False) -> BSpline:
         assert self.is_valid(), "The branch has been removed from the graph."
-        if not isinstance(geodata, VGeometricData):
-            geodata = self.__graph.geometric_data(geodata)
-        return geodata.branch_bspline(self._id, fill=fill)
+        return self.__graph.geodata.branch_bspline(self._id, fill=fill)
 
-    def geodata(
-        self, attr_name: VBranchGeoDescriptor[T_VBranchGeoData], geodata: VGeometricData | int = 0
-    ) -> T_VBranchGeoData | None:
+    def geodata(self, attr_name: VBranchGeoDescriptor[T_VBranchGeoData]) -> T_VBranchGeoData | None:
         """Access the geometric data of the branch.
 
         This method is a shortcut to :meth:`VGeometricData.branch_data`.
@@ -371,84 +339,74 @@ class VGraphBranch:
         ----------
         attr_name : VBranchGeoDataKey
             The name of the attribute to access.
-        geo_data : int, optional
-            The index of the geometrical_data, by default 0
 
         Returns
         -------
         Any
             The value of the attribute.
         """
-        if not isinstance(geodata, VGeometricData):
-            geodata = self.__graph.geometric_data(geodata)
-        return geodata.branch_data(attr_name, self._id)
+        return self.__graph.geodata.branch_data(attr_name, self._id)
 
     @overload
-    def tip_coord(self, first_tip: bool) -> Point: ...
+    def tip_coord(self, first_tip: bool) -> IntPoint: ...
     @overload
-    def tip_coord(self, first_tip: None = None) -> tuple[Point, Point]: ...
-    def tip_coord(self, first_tip: Optional[bool] = None) -> Point | tuple[Point, Point]:
+    def tip_coord(self, first_tip: None = None) -> tuple[IntPoint, IntPoint]: ...
+    def tip_coord(self, first_tip: bool | None = None) -> IntPoint | tuple[IntPoint, IntPoint]:
         assert self.is_valid(), "The branch has been removed from the graph."
-        geodata = self.graph.geometric_data()
-        t = geodata.tip_coord(self._id, first_tip=first_tip)
-        return (Point.from_array(t[0]), Point.from_array(t[1])) if first_tip is None else Point.from_array(t)
+        t = self.__graph.geodata.tip_coord(self._id, first_tip=first_tip)
+        return (t[0], t[1]) if isinstance(t, IntPointArray) else t
 
     @overload
     def tip_tangent(self, first_tip: bool) -> Point: ...
     @overload
     def tip_tangent(self, first_tip: None = None) -> tuple[Point, Point]: ...
-    def tip_tangent(self, first_tip: Optional[bool] = None) -> Point | tuple[Point, Point]:
+    def tip_tangent(self, first_tip: bool | None = None) -> Point | tuple[Point, Point]:
         assert self.is_valid(), "The branch has been removed from the graph."
-        geodata = self.graph.geometric_data()
-        t = geodata.tip_tangent(self._id, first_tip=first_tip)
-        return (Point.from_array(t[0]), Point.from_array(t[1])) if first_tip is None else Point.from_array(t)
+        t = self.__graph.geodata.tip_tangent(self._id, first_tip=first_tip)
+        return (t[0], t[1]) if isinstance(t, PointArray) else t
 
-    def node_to_node_length(self, geodata: VGeometricData | int = 0) -> float:
+    def node_to_node_length(self) -> float:
         assert self.is_valid(), "The branch has been removed from the graph."
-        geodata = self.graph.geometric_data(geodata)
-        yx1, yx2 = geodata.node_coord(self._node_ids)
+        yx1, yx2 = self.__graph.geodata.node_coord(self._node_ids)
         return float(np.linalg.norm(yx1 - yx2))
 
-    def arc_length(self, fast=False, geodata: VGeometricData | int = 0) -> float:
-        curve = self.curve(geodata)
+    def arc_length(self, fast=False) -> float:
+        curve = self.curve()
         if fast:
             return len(curve)
         return float(np.sum(np.linalg.norm(np.diff(curve, axis=0), axis=1)))
 
     @overload
-    def rasterize(
-        self, *, geodata: VGeometricData | int = 0, return_bbox: Literal[False] = False, expand: int = 0
-    ) -> npt.NDArray[np.bool_]: ...
+    def rasterize(self, *, return_bbox: Literal[False] = False, expand: int = 0) -> npt.NDArray[np.bool_]: ...
     @overload
+    def rasterize(self, *, return_bbox: Literal[True], expand: int = 0) -> tuple[npt.NDArray[np.bool_], IntRect]: ...
     def rasterize(
-        self, *, geodata: VGeometricData | int = 0, return_bbox: Literal[True], expand: int = 0
-    ) -> tuple[npt.NDArray[np.bool_], Rect]: ...
-    def rasterize(
-        self, *, geodata: VGeometricData | int = 0, return_bbox: bool = False, expand: int = 0
-    ) -> npt.NDArray[np.bool_] | tuple[npt.NDArray[np.bool_], Rect]:
+        self, *, return_bbox: bool = False, expand: int = 0
+    ) -> npt.NDArray[np.bool_] | tuple[npt.NDArray[np.bool_], IntRect]:
         from ..utils.rasterization import rasterize_branch
 
         assert self.is_valid(), "The branch has been removed from the graph."
-        geodata = self.graph.geometric_data(geodata)
+        geodata = self.__graph.geodata
         curve = geodata.branch_curve(self._id)
         if curve.size == 0 or (boundaries := geodata.branch_data(VBranchGeoData.Fields.BOUNDARIES, self._id)) is None:
             return (
-                np.zeros(geodata.domain.shape, dtype=np.bool_)
+                np.zeros(geodata.domain.to_shape(), dtype=np.bool_)
                 if return_bbox is False
-                else (np.empty((0, 0), dtype=np.bool_), Rect.empty())
+                else (np.empty((0, 0), dtype=np.bool_), IntRect.empty())
             )
         boundaries = boundaries.data
         if return_bbox:
-            points = np.concatenate([boundaries.flatten().reshape((-1, 2)), curve])
-            bbox = Rect.from_points(tuple(points.min(axis=0)), tuple(points.max(axis=0) + 1))
+            points = IntPointArray.concatenate([boundaries.flatten().reshape((-1, 2)), curve])
+            bbox = IntRect.bounding_box(points)
         else:
             bbox = geodata.domain
-        curve = curve - bbox.top_left.numpy()[None, :]
-        boundaries = boundaries - bbox.top_left.numpy()[None, None, :]
-        out = rasterize_branch(curve, boundaries, out=bbox.shape).astype(bool)
+        curve = curve - bbox.top_left[None, :]
+        boundaries = boundaries - bbox.top_left[None, None, :]
+        out = rasterize_branch(curve, boundaries, out=bbox.to_shape()).astype(bool)
 
         if expand > 0:
-            from skimage.morphology import binary_dilation, disk
+            from skimage.morphology import disk
+            from skimage.morphology.binary import binary_dilation
 
             out = binary_dilation(out, disk(expand, dtype=bool))  # type: ignore
 
@@ -456,12 +414,12 @@ class VGraphBranch:
 
     def is_terminal(self) -> bool:
         """Return True if the branch is a terminal branch (i.e. connected to only one node)."""
-        return 1 in self.graph.node_degree(np.array(self.node_ids))
+        return 1 in as_int_1d(self.__graph.node_degree(as_int_1d(self.node_ids)))
 
 
-BranchIndices: TypeAlias = Indices | pd.Series
-BranchIndex: TypeAlias = VGraphBranch | int
-BranchIndicesLike: TypeAlias = BranchIndices | BranchIndex | IndicesLike | Sequence[VGraphBranch] | Bool1DArray
+type BranchIndex = VGraphBranch | int | np.integer[Any]
+type BranchIndices = Indices | pd.Series | Sequence[BranchIndex]
+type BranchIndicesLike = BranchIndices | BranchIndex | IndicesLike | Sequence[BranchIndex] | Bool1DArray
 
 
 ########################################################################################################################
@@ -477,10 +435,10 @@ class VGraph:
     def __init__(
         self,
         branch_list: IntPairArrayLike,
-        geometric_data: VGeometricData | Iterable[VGeometricData] = (),
-        node_attr: Optional[pd.DataFrame] = None,
-        branch_attr: Optional[pd.DataFrame] = None,
-        node_count: Optional[int] = None,
+        geodata: VGeometricData | None = None,
+        node_attr: pd.DataFrame | None = None,
+        branch_attr: pd.DataFrame | None = None,
+        node_count: int | None = None,
         check_integrity: bool | int = True,
     ):
         """Create a Graph object from the given data.
@@ -491,13 +449,13 @@ class VGraph:
             A 2D array of shape (B, 2) where B is the number of branches. Each row contains the indices of the nodes
             connected by each branch.
 
-        geometric_data : VGeometricData or Iterable[VGeometricData]
+        geodata : VGeometricData
             The geometric data associated with the graph.
 
-        node_attr : Optional[pd.DataFrame], optional
+        node_attr : pd.DataFrame | None, optional
             A pandas.DataFrame containing the attributes of each node. The index of the dataframe must be the nodes indices.
 
-        branch_attr : Optional[pd.DataFrame], optional
+        branch_attr : pd.DataFrame | None, optional
             A pandas.DataFrame containing the attributes of each branch. The index of the dataframe must be the branches indices.
 
         node_count : int, optional
@@ -534,20 +492,12 @@ class VGraph:
         self._node_attr = node_attr
         self._branch_attr = branch_attr
 
-        if isinstance(geometric_data, VGeometricData):
-            geometric_data = [geometric_data]
-        else:
-            geometric_data = list(geometric_data)
-
-        for i, gdata in enumerate(geometric_data):
-            assert isinstance(gdata, VGeometricData), (
-                "geometric_data must be a VGeometricData object or a list of VGeometricData objects."
-            )
-            if gdata._parent_graph is not None:
-                geometric_data[i] = gdata.copy(self)
+        if geodata is not None:
+            if geodata._parent_graph is not None:
+                geodata = geodata.copy(self)
             else:
-                gdata.parent_graph = self
-        self._geometric_data: list[VGeometricData] = list(geometric_data)
+                geodata.parent_graph = self
+        self._geodata: VGeometricData | None = geodata
 
         if check_integrity or node_count is None:
             self.check_integrity(
@@ -582,8 +532,8 @@ class VGraph:
             return report
 
         # --- Check geometric data ---
-        for gdata in self._geometric_data:
-            report.extend(gdata.check_integrity(on_error=on_error, stacklevel=stacklevel + 1))
+        if self._geodata is not None:
+            report.extend(self._geodata.check_integrity(on_error=on_error, stacklevel=stacklevel + 1))
 
         # --- Check nodes attributes ---
         if self._node_attr is not None:
@@ -616,7 +566,7 @@ class VGraph:
         return report
 
     def __eq__(self, other: object) -> bool:
-        def equals_df_or_none(df1: Optional[pd.DataFrame], df2: Optional[pd.DataFrame]) -> bool:
+        def equals_df_or_none(df1: pd.DataFrame | None, df2: pd.DataFrame | None) -> bool:
             if df1 is None and df2 is None:
                 return True
             if (df1 is None) or (df2 is None):
@@ -626,8 +576,7 @@ class VGraph:
         return (
             isinstance(other, VGraph)
             and np.array_equal(self._branch_list, other._branch_list)
-            and len(self._geometric_data) == len(other._geometric_data)
-            and all(geo1 == geo2 for geo1, geo2 in zip(self._geometric_data, other._geometric_data, strict=True))
+            and (self._geodata is other._geodata or self._geodata == other._geodata)
             and equals_df_or_none(self._node_attr, other._node_attr)
             and equals_df_or_none(self._branch_attr, other._branch_attr)
         )
@@ -636,7 +585,7 @@ class VGraph:
         """Create a copy of the current Graph object."""
         return type(self)(
             self._branch_list.copy(),
-            [gdata.copy(None) for gdata in self._geometric_data],
+            self._geodata.copy() if self._geodata is not None else None,
             self._node_attr.copy() if self._node_attr is not None else None,
             self._branch_attr.copy() if self._branch_attr is not None else None,
             self._node_count,
@@ -645,7 +594,7 @@ class VGraph:
 
     def save(
         self,
-        filename: Optional[str | Path] = None,
+        filename: str | Path | None = None,
         *,
         on_exists: Literal["raise", "warn", "skip", "overwrite"] = "warn",
     ) -> NumpyDict:
@@ -669,9 +618,10 @@ class VGraph:
         """  # noqa: E501
         data: NumpyDict = dict(
             branch_list=self._branch_list,
-            geometric_data=[gdata.save() for gdata in self._geometric_data],
             node_count=self._node_count,
         )  # type: ignore
+        if self._geodata is not None:
+            data["geodata"] = self._geodata.save()  # type: ignore
         if self._node_attr is not None:
             data["nodes_attr"] = pandas_to_numpy_dict(self._node_attr)  # type: ignore
         if self._branch_attr is not None:
@@ -682,7 +632,7 @@ class VGraph:
         return data
 
     @classmethod
-    def load(cls, filename: str | Path | NumpyDict, *, check_integrity: bool = True) -> Self:
+    def load(cls, filename: str | Path | NumpyDict, *, check_integrity: bool = True, out: dict | None = None) -> Self:
         """Load a Graph object from a file.
 
         Parameters
@@ -696,15 +646,30 @@ class VGraph:
             The Graph object loaded from the file.
         """
         if isinstance(filename, (str, Path)):
-            data = load_numpy_dict(filename)
+            try:
+                data = load_numpy_dict(filename, legacy=False)
+            except Exception:
+                data = None
+            if data is None or "geometric_data" in data:
+                data = load_numpy_dict(filename, legacy=True)
+                assert isinstance(data, dict), "The loaded data must be a dictionary."
         else:
             data = filename
-        N = data.get("node_count", None)  # type: ignore
+        if "geometric_data" in data:
+            if len(old_geometric_data := data.get("geometric_data", [])) > 0:
+                assert isinstance(old_geometric_data, list), "The geometric_data must be a list."
+                data["geodata"] = old_geometric_data[0]
+            data.pop("geometric_data", None)
+
+        if out is not None:
+            out.update(data)
+
+        N = data.get("node_count", None)
         if N is not None:
             N = int(N)  # type: ignore
         return cls(
             data["branch_list"],  # type: ignore
-            [VGeometricData.load(d) for d in data["geometric_data"]] if "geometric_data" in data else [],  # type: ignore
+            VGeometricData.load(data["geodata"]) if "geodata" in data else None,  # type: ignore
             pd.DataFrame(data["nodes_attr"]) if "nodes_attr" in data else None,  # type: ignore
             pd.DataFrame(data["branches_attr"]) if "branches_attr" in data else None,  # type: ignore
             node_count=N,
@@ -714,7 +679,7 @@ class VGraph:
     @classmethod
     def empty(cls) -> Self:
         """Create an empty graph."""
-        return cls(np.empty((0, 2), dtype=int), [VGeometricData.empty()], node_count=0, check_integrity=False)
+        return cls(np.empty((0, 2), dtype=int), VGeometricData.empty(), node_count=0, check_integrity=False)
 
     @classmethod
     def empty_like(cls, other: Self) -> Self:
@@ -729,7 +694,9 @@ class VGraph:
 
         return dict(
             branch_list=np.empty((0, 2), dtype=int),
-            geometric_data=[VGeometricData.empty_like(_, parent_graph=None) for _ in other._geometric_data],
+            geometric_data=VGeometricData.empty_like(other._geodata, parent_graph=None)
+            if other._geodata is not None
+            else None,
             node_attr=node_attr,
             branch_attr=branch_attr,
             node_count=0,
@@ -770,7 +737,7 @@ class VGraph:
         branches: list[list[int]] = []
         branch_list = re.sub(r"\s+", "", branch_list)
 
-        node_type: Optional[Literal["label", "index"]] = None
+        node_type: Literal["label", "index"] | None = None
         node_count = 0
         node_labelling: Dict[str, int] = {}
 
@@ -898,10 +865,12 @@ class VGraph:
         branch_list = nodes_lookup[self._branch_list[subgraph_branches]]
         branch_lookup = create_removal_lookup(subgraph_branches, invert=True, replace_value=-1)
 
-        geodata = [gdata.copy() for gdata in self._geometric_data]
-        for gdata in geodata:
-            gdata._reindex_nodes(nodes_lookup)
-            gdata._reindex_branches(branch_lookup)
+        if self._geodata is not None:
+            geodata = self._geodata.copy()
+            geodata._reindex_nodes(nodes_lookup)
+            geodata._reindex_branches(branch_lookup)
+        else:
+            geodata = None
 
         graph = VGraph(
             branch_list,
@@ -944,7 +913,7 @@ class VGraph:
         return self._node_count == 0
 
     @property
-    def branch_list(self) -> IntPairArray:
+    def branch_list(self) -> IntPointArray:
         """The list of branches in the graph as a 2D array of shape (B, 2) where B is the number of branches. Each row contains the indices of the nodes connected by each branch.
 
         Examples
@@ -956,7 +925,7 @@ class VGraph:
         """  # noqa: E501
         return self._branch_list  # type: ignore
 
-    def geometric_data(self, id: Optional[int | VGeometricData] = None) -> VGeometricData:
+    def geometric_data(self, id: int | VGeometricData | None = None) -> VGeometricData:
         """The geometric data associated with the graph.
 
         Parameters
@@ -973,13 +942,28 @@ class VGraph:
         --------
         VGeometricData : The class representing the geometric data of a vascular network.
         """
-        if id is None:
-            return self._geometric_data[0]
-        elif isinstance(id, VGeometricData):
-            assert id in self._geometric_data, "Invalid geometric data reference."
-            return id
-        assert 0 <= id < len(self._geometric_data), f"Invalid geometric data index {id}."
-        return self._geometric_data[id]
+        if id is not None and id != 0:
+            raise ValueError("Several geometric data are not supported yet. Please use id=0 or None.")
+        if self._geodata is None:
+            raise ValueError("The graph has no geometric data.")
+        return self._geodata
+
+    @property
+    def geodata(self) -> VGeometricData:
+        """The geometric data associated with the graph.
+
+        Returns
+        -------
+        VGeometricData
+            The geometric data associated with the graph.
+
+        See Also
+        --------
+        VGeometricData : The class representing the geometric data of a vascular network.
+        """
+        if self._geodata is None:
+            raise ValueError("The graph has no geometric data.")
+        return self._geodata
 
     @property
     def node_attr(self) -> pd.DataFrame:
@@ -1047,13 +1031,13 @@ class VGraph:
                 raise ValueError("Invalid node index: pd.Series must have the same index as the nodes attributes.")
             return node_index[ids].to_numpy()
         elif isinstance(ids, Sequence):
-            ids_seq = [_.id if isinstance(_, VGraphNode) else _ for _ in ids]
+            ids_seq = [_.id if isinstance(_, VGraphNode) else int(_) for _ in ids]
         elif isinstance(ids, np.ndarray):
-            ids_seq = ids
+            ids_seq = ids.astype(np.int_)
         else:
             raise ValueError("Invalid node index: not assimilable to node indices.")
 
-        ids_array = np.atleast_1d(ids_seq).flatten()
+        ids_array = as_int_1d(ids_seq)
         if ids_array.dtype == bool:
             if check and ids_array.shape != (self.node_count,):
                 raise ValueError(
@@ -1170,12 +1154,12 @@ class VGraph:
             single = True
         else:
             if isinstance(ids, Sequence):
-                ids_seq = [_.id if isinstance(_, VGraphBranch) else _ for _ in ids]
+                ids_seq = [_.id if isinstance(_, VGraphBranch) else int(_) for _ in ids]
             elif isinstance(ids, np.ndarray):
-                ids_seq = ids
+                ids_seq = ids.astype(np.int_)
             else:
                 raise ValueError("Invalid node index: not assimilable to node indices.")
-            ids_array = np.atleast_1d(ids_seq).flatten()
+            ids_array = as_int_1d(ids_seq)
             if ids_array.dtype == bool:
                 if check and ids_array.shape != (self.branch_count,):
                     raise ValueError(
@@ -1443,15 +1427,15 @@ class VGraph:
 
     @overload
     def adjacent_branches_per_node(
-        self, node_id: Optional[NodeIndicesLike] = None, *, return_branch_direction: Literal[False] = False
+        self, node_id: NodeIndicesLike | None = None, *, return_branch_direction: Literal[False] = False
     ) -> list[Indices]: ...
     @overload
     def adjacent_branches_per_node(
-        self, node_id: Optional[NodeIndicesLike] = None, *, return_branch_direction: Literal[True]
+        self, node_id: NodeIndicesLike | None = None, *, return_branch_direction: Literal[True]
     ) -> tuple[list[Indices], list[list[npt.NDArray[np.bool_]]]]: ...
     def adjacent_branches_per_node(
         self,
-        node_id: Optional[NodeIndicesLike] = None,
+        node_id: NodeIndicesLike | None = None,
         *,
         return_branch_direction: bool = False,
     ) -> list[Indices] | tuple[list[Indices], list[list[npt.NDArray[np.bool_]]]]:
@@ -1555,7 +1539,7 @@ class VGraph:
             return branch_ids
 
     def branch_tips_connectivity_matrix(
-        self, out: Optional[npt.NDArray[np.bool_]] = None, *, erase_opposite_tips: bool = False
+        self, out: npt.NDArray[np.bool_] | None = None, *, erase_opposite_tips: bool = False
     ) -> npt.NDArray[np.bool_]:
         """Compute the branch tips connectivity matrix from this graph branch list.
 
@@ -1589,8 +1573,8 @@ class VGraph:
         return out
 
     def node_degree(
-        self, node_id: Optional[NodeIndicesLike] = None, /, *, count_loop_branches_once: bool = False
-    ) -> Int1DArray:
+        self, node_id: NodeIndicesLike | None = None, /, *, count_loop_branches_once: bool = False
+    ) -> Int1DArray | int:
         """Compute the degree of each node in the graph.
 
         The degree of a node is its number of adjacent (or incident) branches.
@@ -1623,7 +1607,7 @@ class VGraph:
 
         """  # noqa: E501
         if np.isscalar(node_id):
-            return (
+            return int(
                 np.sum(np.any(self._branch_list == node_id, axis=1))
                 if count_loop_branches_once
                 else np.sum(self._branch_list == node_id)
@@ -1686,14 +1670,14 @@ class VGraph:
 
     @overload
     def endpoint_nodes_with_branch_id(
-        self, endpoint_nodes: Optional[NodeIndicesLike] = None, *, return_branch_direction: Literal[False] = False
+        self, endpoint_nodes: NodeIndicesLike | None = None, *, return_branch_direction: Literal[False] = False
     ) -> tuple[Indices, Indices]: ...
     @overload
     def endpoint_nodes_with_branch_id(
-        self, endpoint_nodes: Optional[NodeIndicesLike] = None, *, return_branch_direction: Literal[True]
+        self, endpoint_nodes: NodeIndicesLike | None = None, *, return_branch_direction: Literal[True]
     ) -> tuple[Indices, Indices, Bool1DArray]: ...
     def endpoint_nodes_with_branch_id(
-        self, endpoint_nodes: Optional[NodeIndicesLike] = None, *, return_branch_direction: bool = False
+        self, endpoint_nodes: NodeIndicesLike | None = None, *, return_branch_direction: bool = False
     ) -> tuple[Indices, Indices] | tuple[Indices, Indices, Bool1DArray]:
         """Return the indices of the nodes that are connected to exactly one branch along with the indices of their incident branches.
 
@@ -1958,7 +1942,7 @@ class VGraph:
     ) -> tuple[Bool1DArray, Bool2DArray]: ...
     def endpoint_branches(
         self, *, as_mask=False, return_node_mask=False
-    ) -> Indices | Bool1DArray | tuple[Bool1DArray, Bool2DArray] | tuple[Indices, Bool2DArray]:
+    ) -> Indices | Bool1DArray | tuple[Indices | Bool1DArray, Bool2DArray]:
         """Return the indices of the terminal branches in the graph.
 
         The terminal branches are the branches connected to endpoint nodes.
@@ -2197,7 +2181,7 @@ class VGraph:
     ####################################################################################################################
     #  === COMBINE GEOMETRIC DATA ===
     ####################################################################################################################
-    def node_coord(self) -> FloatPairArray:
+    def node_coord(self) -> PointArray:
         """Compute the coordinates of the nodes in the graph (averaged from all geometric data).
 
         Returns
@@ -2205,39 +2189,10 @@ class VGraph:
         np.ndarray
             An array of shape (N, 2) containing the (y, x) positions of the nodes in the graph.
         """
-        assert len(self._geometric_data) > 0, "No geometric data available to retrieve the nodes coordinates."
-        if len(self._geometric_data) == 1:
-            # Use the only geometric data
-            return self.geometric_data().node_coord()
-
-        # Average nodes coordinates from all geometric data
-        coord = np.zeros((self.node_count, 2), dtype=np.float64)
-        count = np.zeros(self.node_count, dtype=int)
-        for gdata in self._geometric_data:
-            nodes_id = gdata.node_ids
-            coord[nodes_id] += gdata.node_coord()
-            count[nodes_id] += 1
-        return coord / count[:, None]
-
-    def _geometrical_data_priority(
-        self, geometrical_data_priority: Optional[int | Iterable[int]] = None
-    ) -> npt.NDArray[np.int_] | range:
-        if np.isscalar(geometrical_data_priority) and np.issubdtype(type(geometrical_data_priority), np.integer):
-            geometrical_data_priority = np.array([geometrical_data_priority], dtype=np.int_)
-        elif not isinstance(geometrical_data_priority, np.ndarray):
-            geometrical_data_priority = np.asarray(geometrical_data_priority, dtype=np.int_)
-        if isinstance(geometrical_data_priority, Iterable):
-            geometrical_data_priority = complete_lookup(
-                geometrical_data_priority, max_index=len(self._geometric_data) - 1
-            )
-        elif geometrical_data_priority is None:
-            geometrical_data_priority = range(len(self._geometric_data))
-        else:
-            raise ValueError("geometrical_data_priority must be an integer or an iterable of integers.")
-        return geometrical_data_priority
+        return self.geodata.node_coord()
 
     def transform(
-        self, projection: Transform, *, warped_domain: Rect | Literal["full", "same"] = "full", inplace=False
+        self, projection: Transform, *, warped_domain: IntRect | Literal["full", "same"] = "full", inplace=False
     ) -> Self:
         """Transform the graph using the given projection.
 
@@ -2246,7 +2201,7 @@ class VGraph:
         projection : FundusProjection
             The projection to apply to the graph.
 
-        warped_domain : Rect or 'full' or 'same', optional
+        warped_domain : IntRect or 'full' or 'same', optional
             The domain to use for the warped coordinates. If 'full' (by default), the full domain of the projection is used. If 'same', the same domain as the original coordinates is used. If a Rect is given, it is used as the domain for the warped coordinates.
 
         inplace : bool, optional
@@ -2260,9 +2215,8 @@ class VGraph:
         graph = self if inplace else self.copy()
         if projection.is_identity():
             return graph
-
-        for gdata in graph._geometric_data:
-            gdata.transform(projection, warped_domain=warped_domain, inplace=True)
+        if self._geodata is not None:
+            self._geodata.transform(projection, warped_domain=warped_domain, inplace=True)
         return graph
 
     ####################################################################################################################
@@ -2300,7 +2254,7 @@ class VGraph:
         self._node_count += other._node_count
 
         # Update attributes
-        def empty_if_none(df: Optional[pd.DataFrame], length) -> pd.DataFrame:
+        def empty_if_none(df: pd.DataFrame | None, length) -> pd.DataFrame:
             return pd.DataFrame(index=pd.RangeIndex(length)) if df is None else df
 
         if self._node_attr is not None or other._node_attr is not None:
@@ -2314,15 +2268,16 @@ class VGraph:
             self._branch_attr = pd.concat([self_branch_attr, other_branch_attr], ignore_index=True)
 
         # Update geometric data
-        if len(self._geometric_data) == 0:
-            self._geometric_data = other._geometric_data.copy()
-        else:
-            self.geometric_data()._append_nodes_and_branches(other.geometric_data())
+        if other._geodata is not None:
+            if self._geodata is None:
+                self._geodata = other._geodata.copy()
+            else:
+                self._geodata._append_nodes_and_branches(other._geodata)
 
         return self
 
     @classmethod
-    def cat(cls, graphs: Iterable[VGraph]) -> Self:
+    def cat(cls, graphs: Iterable[Self]) -> Self:
         """Concatenate several graphs together.
 
         Parameters
@@ -2403,23 +2358,25 @@ class VGraph:
 
         if isinstance(indices, Mapping):
             indices = lookup_from_mapping(indices, self.branch_count)
+        else:
+            indices = as_int_1d(indices)
         indices = complete_lookup(indices, max_index=graph.node_count - 1)
         if inverse_lookup:
             indices = invert_complete_lookup(indices)
 
-        # Update nodes indices in ...
+        # Update nodes indices_ in ...
         graph._branch_list = indices[graph._branch_list]  # ... branch list # type: ignore
         if graph._node_attr is not None:
             graph._node_attr = graph._node_attr.set_index(indices)  # ... nodes attributes # type: ignore
-        for gdata in graph._geometric_data:  # ... geometric data
-            gdata._reindex_nodes(indices)
+        if self._geodata is not None:
+            self._geodata._reindex_nodes(indices)
 
-        # Update nodes indices in ...
+        # Update nodes indices_ in ...
         indices = add_empty_to_lookup(indices, increment_index=False)  # Insert -1 in lookup for missing nodes
         for node_ref in graph._node_refs:  # ... nodes references
             if node_ref._id > -1:
                 node_ref._id = indices[node_ref._id + 1]
-        for branch_ref in graph._branch_refs:  # ... nodes indices stored in branches references
+        for branch_ref in graph._branch_refs:  # ... nodes indices_ stored in branches references
             if branch_ref.is_valid():
                 branch_ref._node_ids = indices[branch_ref._node_ids]  # type: ignore
         return graph
@@ -2479,10 +2436,11 @@ class VGraph:
         graph._branch_list[indices, :] = graph._branch_list.copy()  # ... branch list
         if graph._branch_attr is not None:
             graph._branch_attr = graph._branch_attr.set_index(indices).reindex(
-                pd.RangeIndex(graph.branch_count), copy=False
+                pd.RangeIndex(graph.branch_count),
+                copy=False,  # pyright: ignore[reportCallIssue]
             )  # ... branches attributes
-        for gdata in graph._geometric_data:
-            gdata._reindex_branches(indices)
+        if self._geodata is not None:
+            self._geodata._reindex_branches(indices)
 
         # Update branches indices in ...
         indices = add_empty_to_lookup(indices, increment_index=False)  # Insert -1 in lookup for missing branches
@@ -2530,8 +2488,8 @@ class VGraph:
 
         # Flip branches in ...
         graph._branch_list[branches_id] = graph._branch_list[branches_id, ::-1]  # ... branch list
-        for gdata in graph._geometric_data:  # ... geometric data
-            gdata._flip_branch_direction(branches_id)
+        if graph._geodata is not None:  # ... geometric data
+            graph._geodata._flip_branch_direction(branches_id)
         for branch_ref in graph._branch_refs:  # ... branches references
             if branch_ref._id in branches_id:
                 branch_ref._node_ids = graph._branch_list[branch_ref._id]
@@ -2565,17 +2523,18 @@ class VGraph:
         Examples
         --------
         >>> graph = VGraph.parse("2➔3 ; 1➔0 ; 3➔4")
-        >>> graph.sort_branches_by_nodesID().print_graph()
+        >>> graph.sort_branches_by_nodesID(inplace=True).print_graph()
         '0➔1 ; 2➔3➔4'
         """
-        flip = self._branch_list[:, 0] > self._branch_list[:, 1]
-        self.flip_branch_direction(np.argwhere(flip).flatten(), inplace=True)
+        graph = self if inplace else self.copy()
+        flip = graph._branch_list[:, 0] > graph._branch_list[:, 1]
+        graph.flip_branch_direction(np.argwhere(flip).flatten(), inplace=True)
 
-        nodesID = self._branch_list[:, 0]
+        nodesID = graph._branch_list[:, 0]
         new_order = np.argsort(nodesID)
         if descending:
             new_order = new_order[::-1]
-        return self.reindex_branches(new_order)
+        return graph.reindex_branches(new_order)
 
     # --- Private base edition ---
     def _delete_branch(self, branch_id: Indices, update_refs: bool = True) -> Indices:
@@ -2583,8 +2542,8 @@ class VGraph:
             return np.arange(self.branch_count)
 
         branches_reindex = create_removal_lookup(branch_id, replace_value=-1, length=self.branch_count)
-        for gdata in self._geometric_data:
-            gdata._reindex_branches(branches_reindex)
+        if self._geodata is not None:
+            self._geodata._reindex_branches(branches_reindex)
 
         self._branch_list = np.delete(self._branch_list, branch_id, axis=0)
         if self._branch_attr is not None:
@@ -2605,8 +2564,8 @@ class VGraph:
 
         nodes_reindex = create_removal_lookup(node_id, replace_value=-1, length=self.node_count)
         self._branch_list = nodes_reindex[self._branch_list]
-        for gdata in self._geometric_data:
-            gdata._reindex_nodes(nodes_reindex)
+        if self._geodata is not None:
+            self._geodata._reindex_nodes(nodes_reindex)
 
         self._node_count -= len(node_id)
 
@@ -2719,10 +2678,10 @@ class VGraph:
 
         self._branch_list = np.concatenate((self._branch_list, branch_nodes), axis=0)
         if self._branch_attr is not None:
-            self._branch_attr = self._branch_attr.reindex(pd.RangeIndex(len(self._branch_list)), copy=False)
+            self._branch_attr = self._branch_attr.reindex(pd.RangeIndex(len(self._branch_list)), copy=False)  # pyright: ignore[reportCallIssue]
 
-        for gdata in self._geometric_data:
-            gdata._append_empty_branches(len(branch_nodes))
+        if self._geodata is not None:
+            self._geodata._append_empty_branches(len(branch_nodes))
 
         return np.arange(self.branch_count - len(branch_nodes), self.branch_count)
 
@@ -2733,10 +2692,10 @@ class VGraph:
     @overload
     def duplicate_branch(
         self, branch_id: BranchIndicesLike, *, return_branch_id: Literal[True], inplace=False
-    ) -> tuple[VGraph, npt.NDArray[np.int32]]: ...
+    ) -> tuple[Self, Int1DArray]: ...
     def duplicate_branch(
         self, branch_id: BranchIndicesLike, *, return_branch_id=False, inplace=False
-    ) -> Self | tuple[VGraph, npt.NDArray[np.int32]]:
+    ) -> Self | tuple[Self, Int1DArray]:
         """Duplicate branches in the graph.
 
         Parameters
@@ -2796,8 +2755,8 @@ class VGraph:
             graph._branch_attr = graph._branch_attr.reindex(pd.RangeIndex(newB))
             graph._branch_attr.iloc[oldB:] = graph._branch_attr.iloc[branches_id]
 
-        for gdata in graph._geometric_data:
-            gdata._append_branch_duplicates(branches_id, new_branches_id)
+        if graph._geodata is not None:
+            graph._geodata._append_branch_duplicates(branches_id, new_branches_id)
 
         return graph if not return_branch_id else (graph, new_branches_id)
 
@@ -2806,7 +2765,7 @@ class VGraph:
         self,
         branch_id: int,
         split_curve_id: Int1DArrayLike | Float1DArrayLike,
-        split_coord: Optional[PointArrayLike] = None,
+        split_coord: PointArrayLike | None = None,
         *,
         return_branch_ids: Literal[False] = False,
         return_node_ids: Literal[False] = False,
@@ -2816,8 +2775,8 @@ class VGraph:
     def split_branch(
         self,
         branch_id: int,
-        split_curve_id: Float1DArrayLike,
-        split_coord: Optional[PointArrayLike] = None,
+        split_curve_id: Int1DArrayLike | Float1DArrayLike,
+        split_coord: PointArrayLike | None = None,
         *,
         return_branch_ids: Literal[True],
         return_node_ids: Literal[False] = False,
@@ -2827,8 +2786,8 @@ class VGraph:
     def split_branch(
         self,
         branch_id: int,
-        split_curve_id: Float1DArrayLike,
-        split_coord: Optional[PointArrayLike] = None,
+        split_curve_id: Int1DArrayLike | Float1DArrayLike,
+        split_coord: PointArrayLike | None = None,
         *,
         return_branch_ids: Literal[False] = False,
         return_node_ids: Literal[True],
@@ -2838,8 +2797,8 @@ class VGraph:
     def split_branch(
         self,
         branch_id: int,
-        split_curve_id: Float1DArrayLike,
-        split_coord: Optional[PointArrayLike] = None,
+        split_curve_id: Int1DArrayLike | Float1DArrayLike,
+        split_coord: PointArrayLike | None = None,
         *,
         return_branch_ids: Literal[True],
         return_node_ids: Literal[True],
@@ -2848,8 +2807,8 @@ class VGraph:
     def split_branch(
         self,
         branch_id: int,
-        split_curve_id: Float1DArrayLike,
-        split_coord: Optional[PointArrayLike] = None,
+        split_curve_id: Int1DArrayLike | Float1DArrayLike,
+        split_coord: PointArrayLike | None = None,
         *,
         return_branch_ids=False,
         return_node_ids=False,
@@ -2913,14 +2872,13 @@ class VGraph:
         graph = self if inplace else self.copy()
 
         # === Check coordinates or index of the splits ===
-        split_curve_id = np.atleast_1d(split_curve_id)
-        assert split_curve_id.ndim == 1, "split_curve_id must be a 1D array."
-        assert split_curve_id.shape[0] > 0, "split_curve_id must contain at least one split point."
+        split_curve_id = as_float_1d(split_curve_id)
+        if np.any(split_curve_id >= 1):
+            split_curve_id = as_int_1d(split_curve_id.astype(int))
         n_split = len(split_curve_id)
 
         if split_coord is not None:
             split_coord = as_points(split_coord)
-            assert split_coord.ndim == 2 and split_coord.shape[1] == 2, "split_coord must be a 2D array of shape (N, 2)"
             assert len(split_coord) == n_split, "split_coord and split_curve_id must have the same length."
 
         # === Compute index for the new nodes and branches ===
@@ -2929,8 +2887,8 @@ class VGraph:
         new_branchIds = np.arange(n_split) + graph.branch_count
 
         # === Split the branches in the geometric data ===
-        for gdata in graph._geometric_data:
-            gdata._split_branch(branch_id, split_curve_id, split_coord, new_branchIds, new_nodeIds)
+        if graph._geodata is not None:
+            graph._geodata._split_branch(branch_id, split_curve_id, split_coord, new_branchIds, new_nodeIds)
 
         # === Insert new nodes and branches ... ===
         # 1. ... in the branch list and nodes count
@@ -3008,7 +2966,7 @@ class VGraph:
         """  # noqa: E501
         graph = self.copy() if not inplace else self
 
-        node_pairs = np.atleast_2d(node_pairs).astype(int)
+        node_pairs = as_int_pairs(node_pairs)
         assert node_pairs.ndim == 2 and node_pairs.shape[1] == 2, "node_pairs must be a 2D array of shape (P, 2)."
 
         if check:
@@ -3064,11 +3022,11 @@ class VGraph:
         # Increment node attributes dataframe
         self._node_count += N
         if self._node_attr is not None:
-            self._node_attr = self._node_attr.reindex(pd.RangeIndex(self._node_count), copy=False)
+            self._node_attr = self._node_attr.reindex(pd.RangeIndex(self._node_count), copy=False)  # pyright: ignore[reportCallIssue]
 
         # Update geometric data
-        for gdata in self._geometric_data:
-            gdata._append_nodes(coord_)
+        if self._geodata is not None:
+            self._geodata._append_nodes(coord_)
 
         return new_nodes
 
@@ -3204,7 +3162,7 @@ class VGraph:
         *,
         quietly_ignore_invalid_nodes=False,
         inplace=False,
-        incident_branches: Optional[IntPairArrayLike] = None,
+        incident_branches: IntPairArrayLike | None = None,
     ) -> Self:
         """Fuse nodes connected to exactly two branches.
 
@@ -3287,8 +3245,8 @@ class VGraph:
         self,
         node_id: Int1DArrayLike,
         *,
-        quietly_ignore_invalid_nodes: Optional[bool] = False,
-        incident_branches: Optional[IntPairArrayLike] = None,
+        quietly_ignore_invalid_nodes: bool | None = False,
+        incident_branches: IntPairArrayLike | None = None,
     ) -> tuple[list[npt.NDArray[np.int32]], npt.NDArray[np.bool_], npt.NDArray[np.int32], npt.NDArray[np.int32]]:
         """Fuse nodes connected to exactly two branches. (See :meth:`fuse_nodes` for the public method)
 
@@ -3325,8 +3283,7 @@ class VGraph:
             The indices of the branches that were deleted. The index correspond the branches indices before the merge.
 
         """  # noqa: E501
-        node_id = np.atleast_1d(node_id).astype(int)
-        assert node_id.ndim == 1, "node_id must be a 1D array."
+        node_id = as_int_1d(node_id)
         if incident_branches is None:
             branch_pairs = self.adjacent_branches_per_node(node_id)
             if quietly_ignore_invalid_nodes is not None:
@@ -3342,10 +3299,7 @@ class VGraph:
                     for i in sorted(ignore_nodes, reverse=True):
                         del branch_pairs[i]
         else:
-            branch_pairs = np.atleast_2d(incident_branches)
-            assert branch_pairs.ndim == 2 and branch_pairs.shape[1] == 2, (
-                "incident_branches must be a 2D array of shape (N, 2)."
-            )
+            branch_pairs = as_int_pairs(incident_branches)
             assert branch_pairs.shape[0] == len(node_id), (
                 "The number of incident branches must match the number of nodes."
             )
@@ -3359,10 +3313,10 @@ class VGraph:
     def merge_consecutive_branches(
         self,
         branch_pairs: IntPairArrayLike,
-        junction_nodes: Optional[Int1DArrayLike] = None,
+        junction_nodes: Int1DArrayLike | None = None,
         *,
         remove_orphan_nodes: bool = True,
-        quietly_ignore_invalid_pairs: Optional[bool] = False,
+        quietly_ignore_invalid_pairs: bool | None = False,
         inplace=False,
     ) -> Self:
         """Merge consecutive branches in the graph.
@@ -3484,7 +3438,7 @@ class VGraph:
 
         Parameters
         ----------
-        branches_pairs :
+        branch_pairs :
             The pairs of consecutive branches to merge.
 
         junction_nodes :
@@ -3509,8 +3463,8 @@ class VGraph:
         """  # noqa: E501
 
         # 1. Cluster consecutive branches
-        junction_nodes = np.asarray(junction_nodes, dtype=int)
-        branch_pairs = np.asarray(branch_pairs, dtype=int).reshape(-1, 2)
+        junction_nodes = as_int_1d(junction_nodes)
+        branch_pairs = as_int_pairs(branch_pairs)
 
         chains = reduce_chains(branch_pairs.tolist(), return_index=True)
         consecutive_branches = [np.array(c, dtype=np.int_) for c in chains[0]]
@@ -3544,10 +3498,10 @@ class VGraph:
 
             # Flip and merge the branches
             branches_to_delete.extend(branches[1:])
-            for gdata in self._geometric_data:
+            if self._geodata is not None:
                 if flip_branches.any():
-                    gdata._flip_branch_direction(branches[flip_branches])
-                gdata._merge_branches(branches)
+                    self._geodata._flip_branch_direction(branches[flip_branches])
+                self._geodata._merge_branches(branches)
 
         branches_to_delete = np.array(branches_to_delete, dtype=int)
 
@@ -3582,7 +3536,7 @@ class VGraph:
         self,
         clusters: Iterable[Iterable[int]],
         *,
-        nodes_weight: Optional[npt.NDArray[np.float32]] = None,
+        nodes_weight: Float1DArrayLike | None = None,
         inplace=False,
         assume_reduced=False,
         return_branch_reindex_lookup: Literal[False] = False,
@@ -3592,7 +3546,7 @@ class VGraph:
         self,
         clusters: Iterable[Iterable[int]],
         *,
-        nodes_weight: Optional[npt.NDArray[np.float32]] = None,
+        nodes_weight: Float1DArrayLike | None = None,
         inplace=False,
         assume_reduced=False,
         return_branch_reindex_lookup: Literal[True],
@@ -3601,7 +3555,7 @@ class VGraph:
         self,
         clusters: Iterable[Iterable[int]],
         *,
-        nodes_weight: Optional[npt.NDArray[np.float32]] = None,
+        nodes_weight: Float1DArrayLike | None = None,
         inplace=False,
         assume_reduced=False,
         return_branch_reindex_lookup: bool = False,
@@ -3647,6 +3601,9 @@ class VGraph:
         resulting_nodes = []
         nodes_lookup = np.arange(graph.node_count, dtype=int)
 
+        if nodes_weight is not None:
+            nodes_weight = as_float_1d(nodes_weight)
+
         if not assume_reduced:
             clusters = reduce_clusters(clusters)
 
@@ -3677,8 +3634,8 @@ class VGraph:
             weight = None
             if nodes_weight is not None:
                 weight = nodes_weight[nodes]
-            for gdata in graph._geometric_data:
-                gdata._merge_nodes(nodes, weight=weight)
+            if graph._geodata is not None:
+                graph._geodata._merge_nodes(nodes, weight=weight)
 
             # 3. Mark nodes to be removed
             nodes_to_remove.append(nodes[1:])
@@ -3748,14 +3705,14 @@ class VGraph:
         node_ids: NodeIndicesLike | None = None,
         /,
         *,
-        only_degree: Optional[Int1DArrayLike] = None,
+        only_degree: Int1DArrayLike | None = None,
         dynamic_iterator: bool = False,
     ) -> Generator[VGraphNode]:
         """Iterate over the nodes of a graph, encapsulated in :class:`VGraphNode` objects.
 
         Parameters
         ----------
-        ids :
+        node_ids :
             The indices of the nodes to iterate over. If None, iterate over all nodes.
 
         only_degree :
@@ -3858,7 +3815,7 @@ class VGraph:
         ids: BranchIndicesLike | None = None,
         /,
         *,
-        filter: Optional[Literal["orphan", "endpoint", "non-endpoint"]] = None,
+        filter: Literal["orphan", "endpoint", "non-endpoint"] | None = None,
         dynamic_iterator: bool = False,
     ) -> Generator[VGraphBranch]:
         """Iterate over the branches of a graph, encapsulated in :class:`VGraphBranch` objects.
@@ -3907,17 +3864,17 @@ class VGraph:
         node_labels=False,
         edge_map=False,
         bspline=None,
-        max_colored_node_id: Optional[int] = None,
+        max_colored_node_id: int | None = None,
         boundaries=None,
         boundaries_only_tip=False,
-        bsplines_out: Optional[list[BSpline]] = None,
+        bsplines_out: list[BSpline] | None = None,
         interpolate: bool = True,
     ):
         from jppype.layers import LayerGraph
         from jppype.utils.color import colormap_by_name
         from jppype.utils.geometric import Rect as JPPRect
 
-        from .vgeometric_data import VBranchGeoData
+        from .vgeodata import VBranchGeoData
 
         if bspline is False:
             bspline = None
@@ -3997,7 +3954,7 @@ class VGraph:
         return layer
 
     def branch_normals_map(self, segmentation, only_tips=False):
-        from fundus_toolkits.utils.safe_import import cv2
+        from glakit.safe_import import cv2
 
         from ..utils.graph.measures import branch_boundaries
 

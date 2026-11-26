@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import itertools
 import tempfile
+from collections.abc import Sequence
 from contextvars import ContextVar, Token
 from functools import cached_property
 from pathlib import Path
-from typing import Annotated, Any, Literal, Optional, Sequence, Union, overload
+from typing import Annotated, Any, Literal, Union, overload
 
 import numpy as np
 import optuna
 import wandb
+from glakit.typing import Int1DArray
 from lightning.pytorch.callbacks import Callback
 from lightning.pytorch.loggers import WandbLogger
 from pydantic import (
@@ -27,8 +29,6 @@ from pydantic.json_schema import JsonSchemaValue
 from pydantic_core import CoreSchema
 from rich.console import Console
 from ruamel.yaml import YAML
-
-from fundus_toolkits.utils.typing import Int1DArray
 
 from .optuna import OptunaCfg, TrialContext, current_trial
 from .pydantic_yaml import InvalidDocumentCountError, YamlDocument, YamlDocumentWithFile, pretty_validation_error_msg
@@ -95,7 +95,7 @@ ParameterGridField = Annotated[
 class ExperimentHeader(BaseModel):
     model_config = ConfigDict(use_attribute_docstrings=True, frozen=True)
 
-    entity: Optional[str] = Field(default=None)
+    entity: str | None = Field(default=None)
     """Name of the entity (e.g. user or organization) that owns this experiment."""
 
     project: str
@@ -104,10 +104,10 @@ class ExperimentHeader(BaseModel):
     experiment: str
     """Name of the experiment. This is used for logging and can be used to group related experiments together."""
 
-    topic: Optional[str] = Field(default=None)
+    topic: str | None = Field(default=None)
     """Topic or category of the experiment. This can be used for further organizing experiments."""
 
-    version: Optional[int] = Field(default=None)
+    version: int | None = Field(default=None)
     """Version of the experiment. This can be used for tracking different iterations of the same experiment."""
 
     tags: list[str] = Field(default_factory=list)
@@ -155,7 +155,7 @@ class ExperimentHeader(BaseModel):
     verbose: bool = Field(default=True)
     """Whether to show verbose output during training. """
 
-    _file: Optional[Path] = PrivateAttr(default=None)
+    _file: Path | None = PrivateAttr(default=None)
 
     @property
     def total_trials_count(self) -> int:
@@ -208,14 +208,12 @@ class ExperimentHeader(BaseModel):
         return [self.experiment_name + "-" + param_cfg_name for param_cfg_name in self.parameters_grid.keys()]
 
     @property
-    def file(self) -> Optional[Path]:
+    def file(self) -> Path | None:
         """Path to the YAML file from which this experiment configuration was loaded, if available. This can be used for logging and error reporting purposes."""  # noqa: E501
         return self._file
 
     @classmethod
-    def _read_file(
-        cls, file: str | Path, strict: Optional[bool] = None
-    ) -> tuple[ExperimentHeader, YamlDocumentWithFile]:
+    def _read_file(cls, file: str | Path, strict: bool | None = None) -> tuple[ExperimentHeader, YamlDocumentWithFile]:
         yaml_docs = YamlDocument.read_file(file)
         if len(yaml_docs) != 2:
             raise InvalidDocumentCountError(expected=2, actual=len(yaml_docs), file=file)
@@ -224,7 +222,7 @@ class ExperimentHeader(BaseModel):
         return exp, yaml_docs[1]
 
     @classmethod
-    def check_file(cls, file: str | Path, model: type, strict: Optional[bool] = None) -> bool:
+    def check_file(cls, file: str | Path, model: type, strict: bool | None = None) -> bool:
         """Check if the given experiment configuration file is valid according to the schema.
         If the file is invalid prints a detailed error message with the validation errors and returns False. Otherwise, returns True.
 
@@ -236,7 +234,7 @@ class ExperimentHeader(BaseModel):
         model : type
             Pydantic model class to validate the experiment configuration against. This should be the same model that will be used to load the experiment with `load_experiment`.
 
-        strict : Optional[bool], default None
+        strict : bool | None, default None
             Whether to use strict validation. If None, uses the default behavior of the model validation (which is strict for BaseModel and non-strict for other types).
 
         Returns
@@ -287,7 +285,7 @@ class ExperimentHeader(BaseModel):
         cls,
         file: str | Path,
         model: type,
-        strict: Optional[bool] = None,
+        strict: bool | None = None,
         header_override: dict | None = None,
         override: dict | None = None,
         param_grid_id: int | None = None,
@@ -307,16 +305,16 @@ class ExperimentHeader(BaseModel):
         model : type
             Pydantic model class to validate the experiment configuration against.
 
-        strict : Optional[bool], default None
+        strict : bool | None, default None
             Whether to use strict validation. If None, uses the default behavior of the model validation (which is strict for BaseModel and non-strict for other types).
 
-        header_override : Optional[dict], default None
+        header_override : dict | None, default None
             Dictionary of values to override in the ExperimentHeader. This can be used to modify the experiment settings without changing the YAML file.
 
-        override : Optional[dict], default None
+        override : dict | None, default None
             Dictionary of values to override in the experiment configuration. This can be used to modify the experiment settings without changing the YAML file.
 
-        param_grid_id : Optional[int], default None
+        param_grid_id : int | None, default None
             If provided, only the parameter combination with this index will be used for the experiment. If None, the first non-completed parameter combination will be used.
 
         Returns
@@ -373,9 +371,9 @@ class ExperimentRunFactory[T: BaseModel]:
         self.yaml = yaml
         self.yaml_override = yaml_override
         self.param_grid_id = param_grid_id
-        self.__ctx_token: Optional[Token[Optional[ExperimentRun]]] = None
+        self.__ctx_token: Token[ExperimentRun | None] | None = None
 
-    def next_run(self) -> Optional[ExperimentRun[T]]:
+    def next_run(self) -> ExperimentRun[T] | None:
         """Get the next experiment run to execute, based on the current trial counts and parameter combinations. Returns None if all trials have been completed."""  # noqa: E501
 
         cfg = self.header
@@ -424,9 +422,7 @@ class ExperimentRunFactory[T: BaseModel]:
         exp_run.init()
         return exp_run
 
-    def __exit__(
-        self, exc_type: Optional[type], exc_val: Optional[BaseException], exc_tb: Optional[Any]
-    ) -> None | bool:
+    def __exit__(self, exc_type: type | None, exc_val: BaseException | None, exc_tb: Any | None) -> None | bool:
         if self.__ctx_token is not None:
             exp_run = self.__ctx_token.var.get()
             assert exp_run is not None
@@ -458,10 +454,10 @@ class ExperimentRun[T: BaseModel]:
         self._trial_name = trial_name
         self.study = study
         self.trial = trial
-        self.logger: Optional[WandbLogger] = None
+        self.logger: WandbLogger | None = None
 
     @classmethod
-    def current(cls) -> Optional[ExperimentRun[T]]:
+    def current(cls) -> ExperimentRun[T] | None:
         """Get the current experiment from the context."""
         return _current_experiment.get()
 
@@ -567,7 +563,7 @@ class ExperimentRun[T: BaseModel]:
             return Callback()  # No-op callback
 
 
-_current_experiment: ContextVar[Optional[ExperimentRun]] = ContextVar("_current_experiment", default=None)
+_current_experiment: ContextVar[ExperimentRun | None] = ContextVar("_current_experiment", default=None)
 
 
 ####################################

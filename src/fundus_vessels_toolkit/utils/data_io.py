@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import warnings
 from pathlib import Path
-from typing import Literal, Mapping, Optional, Sequence, TypeAlias
+from typing import Literal, Mapping, Sequence, TypeAlias
 
 import numpy as np
 import numpy.typing as npt
-from coloraide import Color
 
-NumpyDict: TypeAlias = Mapping[str, npt.NDArray] | Mapping[str, "NumpyDict"] | list[npt.NDArray] | list["NumpyDict"]
+type NumpyDict = dict[str, npt.NDArray] | dict[str, "NumpyDict"]
 
 SEP = "/"
 
@@ -18,6 +17,7 @@ def save_numpy_dict(
     file_path: str | Path,
     compress=False,
     on_exists: Literal["raise", "warn", "skip", "overwrite"] = "warn",
+    allow_pickle: bool = False,
 ):
     file_path = Path(file_path)
     file_path.parent.mkdir(parents=True, exist_ok=True)
@@ -45,13 +45,20 @@ def save_numpy_dict(
         return dict(items)
 
     if not compress:
-        np.savez(file_path, **recursive_flatten_dict(data_dict))
+        np.savez(file_path, **recursive_flatten_dict(data_dict), allow_pickle=allow_pickle)
     else:
-        np.savez_compressed(file_path, **recursive_flatten_dict(data_dict))
+        np.savez_compressed(file_path, **recursive_flatten_dict(data_dict), allow_pickle=allow_pickle)
 
 
-def load_numpy_dict(file_path: str | Path) -> NumpyDict:
-    data = np.load(file_path, allow_pickle=True)
+def load_numpy_dict(file_path: str | Path, legacy: bool = False) -> NumpyDict:
+    if legacy:
+        import sys
+
+        from fundus_toolkits.utils.deprecated import geometric
+
+        sys.modules["fundus_toolkits.utils.geometric"] = geometric
+
+    data = np.load(file_path, allow_pickle=legacy)
 
     data_dict = {}
     for k, v in data.items():
@@ -80,9 +87,7 @@ def pandas_to_numpy_dict(data_frame) -> NumpyDict:
 
 
 def load_av(file, av_inverted=False, pad=None):
-    from .safe_import import import_cv2
-
-    cv2 = import_cv2()
+    from glakit.safe_import import cv2
 
     av_color = cv2.imread(str(file))
     if av_color is None:
@@ -104,10 +109,9 @@ def load_av(file, av_inverted=False, pad=None):
 def load_image(
     path: str | Path, binarize=False, resize=None, pad=None, cast_to_float=True, keep_alpha=False
 ) -> np.ndarray:
-    from .image import resize as resize_image
-    from .safe_import import import_cv2
+    from glakit.safe_import import cv2
 
-    cv2 = import_cv2()
+    from .image import resize as resize_image
 
     img = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
     if img is None:
@@ -161,7 +165,7 @@ def parse_color(color: ColorSpec) -> npt.NDArray[np.uint8]:
 
 
 def load_label_image(
-    path: str | Path, labels: Mapping[int, ColorSpec] | Sequence[Optional[ColorSpec]], resize=None, pad=None
+    path: str | Path, labels: Mapping[int, ColorSpec] | Sequence[ColorSpec | None], resize=None, pad=None
 ) -> npt.NDArray[np.uint8]:
     if isinstance(labels, Mapping):
         colors = []
@@ -192,9 +196,7 @@ def load_label_image(
 
 
 def save_label_image(label_img: npt.NDArray[np.uint8], path: str | Path, colors: dict[int, ColorSpec]):
-    from .safe_import import import_cv2
-
-    cv2 = import_cv2()
+    from glakit.safe_import import cv2
 
     img = np.zeros((*label_img.shape, 3), dtype=np.uint8)
     for label, color in colors.items():

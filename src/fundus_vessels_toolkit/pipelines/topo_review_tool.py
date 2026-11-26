@@ -78,11 +78,11 @@ class ReviewTool:
         av_path: Path,
         save_path: Path,
         index: int | str | None = None,
-        od_path: Optional[Path] = None,
-        macula_path: Optional[Path] = None,
+        od_path: Path | None = None,
+        macula_path: Path | None = None,
         *,
-        raw_ext: Optional[str] = None,
-        av_ext: Optional[str] = None,
+        raw_ext: str | None = None,
+        av_ext: str | None = None,
         height=800,
         av2tree=None,
         N_MAX_STATES=20,
@@ -717,7 +717,7 @@ class ReviewTool:
 
     def _closest_node(self, tree: VTree, yx) -> tuple[VTreeNode, float]:
         gdata = tree.geometric_data()
-        node_id, dist = gdata.closest_nodes(yx, return_distance=True)
+        [node_id], [dist] = gdata.closest_nodes(yx, return_distance=True)
         node = tree.node(int(node_id))
         return node, float(dist)
 
@@ -729,7 +729,7 @@ class ReviewTool:
         self, tree: VTree, yx, *, relative_pos=False
     ) -> tuple[int, float, float] | tuple[int, int, float]:
         gdata = tree.geometric_data()
-        (branch_id, curve_id), dist = gdata.closest_branches(yx, interpolate=True, return_distance=True)
+        [(branch_id, curve_id)], [dist] = gdata.closest_branches(yx, interpolate=True, return_distance=True)
         if relative_pos:
             curve_id = curve_id / gdata.branch_arc_length(branch_id, fast_approximation=True)
         return branch_id, float(dist), curve_id

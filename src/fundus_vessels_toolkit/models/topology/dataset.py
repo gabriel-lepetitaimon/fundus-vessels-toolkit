@@ -13,10 +13,13 @@ from datetime import datetime
 from functools import partial
 from pathlib import Path
 from types import EllipsisType
-from typing import TYPE_CHECKING, Iterable, Literal, Optional, Self, Sequence, overload
+from typing import TYPE_CHECKING, Iterable, Literal, Self, Sequence, overload
 
 import numpy as np
 import numpy.typing as npt
+from glakit.color import RGB
+from glakit.geometry import IntRect, Point
+from glakit.typing import Bool1DArray, Bool2DArray, Int1DArray, Int1DArrayLike
 from joblib import Parallel, delayed
 from numpy.random import MT19937, RandomState, SeedSequence
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
@@ -26,10 +29,7 @@ from torch_geometric.data import Dataset as PygDataset
 
 from fundus_toolkits import AVLabel, FundusData
 from fundus_toolkits.transform import ResizeTranslation
-from fundus_toolkits.utils.color import darken_hex
 from fundus_toolkits.utils.data_io import most_common_image_ext, overwrite_or_newer
-from fundus_toolkits.utils.geometric import Point, Rect
-from fundus_toolkits.utils.typing import Bool1DArray, Bool2DArray, Int1DArray, Int1DArrayLike
 
 from ...pipelines.avseg_to_tree import AVSegToTreeBase, GNNAVSegToTree
 from ...segment_to_graph.graph_simplification import merge_nodes_by_distance, simplify_passing_nodes
@@ -76,7 +76,7 @@ class BranchDigraphSample:
     def target_topologies(self) -> tuple[TreeTopology, TreeTopology]:
         return self.art_topology, self.vei_topology
 
-    def show(self, graph_version: Optional[str | list[str]] = None, height: int = 650, view=None):
+    def show(self, graph_version: str | list[str] | None = None, height: int = 650, view=None):
         from ...utils.jppype import Mosaic, draw_graph
 
         if graph_version is None:
@@ -132,7 +132,7 @@ class BranchDigraphSample:
     @overload
     def to_tensor(
         self,
-        graph_version: Optional[str] = None,
+        graph_version: str | None = None,
         *,
         augment: AugmentationField = None,
         return_digraph: Literal[False] = False,
@@ -140,14 +140,14 @@ class BranchDigraphSample:
     @overload
     def to_tensor(
         self,
-        graph_version: Optional[str] = None,
+        graph_version: str | None = None,
         *,
         augment: AugmentationField = None,
         return_digraph: Literal[True],
     ) -> tuple[BranchDigraphData, VBranchDigraph]: ...
     def to_tensor(
         self,
-        graph_version: Optional[str] = None,
+        graph_version: str | None = None,
         *,
         augment: AugmentationField = None,
         return_digraph: bool = False,
@@ -261,7 +261,7 @@ class SampleInfo:
         sample.graphes = {k: p.relative_to(path) for k, p in sample.graphes.items()}
         return sample
 
-    def all_files(self, prefix_path: Optional[Path | str] = None) -> list[Path]:
+    def all_files(self, prefix_path: Path | str | None = None) -> list[Path]:
         """Return a list of all files associated with this sample, optionally relative to a given path."""
 
         paths = [self.fundus, self.od, self.macula, self.art_topology, self.vei_topology] + list(self.graphes.values())
@@ -304,9 +304,7 @@ class SampleInfo:
             return []
 
     @classmethod
-    def encode(
-        cls, samples: list[SampleInfo], save: Optional[str | Path] = None, root_path: Optional[Path] = None
-    ) -> bytes:
+    def encode(cls, samples: list[SampleInfo], save: str | Path | None = None, root_path: Path | None = None) -> bytes:
         adapter = TypeAdapter(list[SampleInfo])
 
         if root_path is not None:
@@ -350,8 +348,8 @@ class SampleSource:
     dataset: str
     """Optional name of the dataset this sample belongs to."""
 
-    _od_center: tuple[float, float] | None | Literal["not-initialized"] = Field(default="not-initialized", repr=False)
-    _mac_center: tuple[float, float] | None | Literal["not-initialized"] = Field(default="not-initialized", repr=False)
+    _od_center: Point | None | Literal["not-initialized"] = Field(default="not-initialized", repr=False)
+    _mac_center: Point | None | Literal["not-initialized"] = Field(default="not-initialized", repr=False)
 
     @property
     def name(self) -> str:
@@ -438,8 +436,8 @@ class SampleSource:
     def already_processed(
         self,
         existing_samples: dict[str, SampleInfo] | SampleInfo,
-        overwrite: Optional[bool | datetime] = None,
-        output_dir: Optional[Path] = None,
+        overwrite: bool | datetime | None = None,
+        output_dir: Path | None = None,
     ) -> SampleInfo | None:
         """Check if the sample is already processed and up-to-date in the output directory, based on the existing samples and the overwrite policy."""  # noqa: E501
         existing_sample = existing_samples.get(self.name) if isinstance(existing_samples, dict) else existing_samples
@@ -473,7 +471,7 @@ class SampleSource:
         # 4. This source is older than the existing sample
         return existing_sample if self.date <= existing_sample.date else None
 
-    def compute_od_mac(self, overwrite: Optional[bool | datetime] = None) -> Self:
+    def compute_od_mac(self, overwrite: bool | datetime | None = None) -> Self:
         """Compute the optic disc and macula centers from the fundus image if they are not already provided."""
         from fundus_odmac_toolkit import segment_od_mac
 
@@ -505,10 +503,10 @@ class SampleSource:
         self,
         output_dir: Path,
         *,
-        resize_to: Optional[int] = None,
-        av2tree: Optional[AVSegToTreeBase] = None,
+        resize_to: int | None = None,
+        av2tree: AVSegToTreeBase | None = None,
         mask_optic_disc: bool = True,
-        overwrite: Optional[bool | datetime] = None,
+        overwrite: bool | datetime | None = None,
     ) -> SampleInfo:
         """Process the sample from the source files and save the processed data to disk. The fundus image may be resized to the specified size, and the graphes may be parsed from AV segmentation if av2tree is provided.
 
@@ -522,13 +520,13 @@ class SampleSource:
             - {output_dir}/target-topo/{name}_vei.npz: the processed vein tree topology.
             - {output_dir}/od/{name}.png: the optic disc mask.
 
-        resize_to : Optional[int]
+        resize_to : int | None
             If specified, the fundus image will be resized to have the specified width, and the graphes and topologies will be transformed accordingly. If not specified, the original size will be kept.
 
-        av2tree : Optional[AVSegToTreeBase]
+        av2tree : AVSegToTreeBase | None
             The method used to parse AV segmentation images to a graph. Only used if the graphes provided are image files instead of graph files.
 
-        overwrite: Optional[bool]
+        overwrite: bool | None
             Whether to overwrite the processed files if they already exist. If None, the files will be overwritten if the source files are newer than the processed files, and kept otherwise.
 
         Returns
@@ -554,10 +552,10 @@ class SampleSource:
                     roi_mask = fundus.roi_specs.to_mask(fundus.shape)
                     fundus = fundus.update(roi_mask=roi_mask).apply_roi_mask()
 
-                transform: Optional[ResizeTranslation] = None
+                transform: ResizeTranslation | None = None
                 if src_roi is not None and r is not None:
-                    transform = ResizeTranslation(r, -src_roi.top_left.numpy() * r)
-                dst_roi = Rect.from_size(fundus.shape)
+                    transform = ResizeTranslation(r, -src_roi.top_left * r)
+                dst_roi = IntRect(fundus.shape)
 
                 if overwrite_or_newer(self.fundus, output_sample.fundus, overwrite):
                     with watch("Write processed fundus image"):
@@ -663,13 +661,13 @@ class SampleSource:
                     trees: list[VTree] = []
                     for tree_path in self.target_topologies:
                         with watch("VTree.load"):
-                            tree = VTree.load(tree_path, check_integrity=False)
+                            tree = VTree.load(tree_path, check_integrity=False, legacy=True)
                         report.extend(tree.check_integrity())
 
                         if transform is not None:
                             with watch("Transform VTree"):
                                 tree.transform(transform, warped_domain=dst_roi, inplace=True)
-                            # tree.geometric_data()._domain = Rect.from_size((resize_to, resize_to))
+                            # tree.geometric_data()._domain = IntRect.from_size((resize_to, resize_to))
 
                         with watch("Clean"):
                             merge_nodes_by_distance(tree, max_distance=0.5, inplace=True)
@@ -708,18 +706,18 @@ class SampleSource:
     def process_in_memory(
         self,
         *,
-        resize_to: Optional[int] = None,
-        av2tree: Optional[AVSegToTreeBase] = None,
+        resize_to: int | None = None,
+        av2tree: AVSegToTreeBase | None = None,
         mask_optic_disc: bool = True,
     ) -> BranchDigraphSample:
         """Process the sample from the source files and return a BranchDigraphSample object in memory. The fundus image may be resized to the specified size, and the graphes may be parsed from AV segmentation if av2tree is provided.
 
         Parameters
         ----------
-        resize_to : Optional[int]
+        resize_to : int | None
             If specified, the fundus image will be resized to have the specified width, and the graphes and topologies will be transformed accordingly. If not specified, the original size will be kept.
 
-        av2tree : Optional[AVSegToTreeBase]
+        av2tree : AVSegToTreeBase | None
             The method used to parse AV segmentation images to a graph. Only used if the graphes provided are image files instead of graph files.
 
         Returns
@@ -785,10 +783,10 @@ class BranchDigraphDataset(PygDataset):
     def __init__(
         self,
         src_path: Path | str,
-        root: Optional[str | Path] = None,
+        root: str | Path | None = None,
         *,
         transform=None,
-        cfg: Optional[BranchDigraphDatasetConfig] = None,
+        cfg: BranchDigraphDatasetConfig | None = None,
         use_all_graph_versions: bool = False,
     ):
         """Dataset of branch digraphs for fundus images, with multiple graph versions and target topologies.
@@ -797,7 +795,7 @@ class BranchDigraphDataset(PygDataset):
         ----------
         src_path : Path | str
             Path to the processed dataset directory or archive, which should contain an appropriate manifest along with the processed data.
-        root : Optional[str | Path], optional
+        root : str | Path | None, optional
             Root directory to store the dataset.
 
         use_all_graph_versions : bool, optional
@@ -866,17 +864,17 @@ class BranchDigraphDataset(PygDataset):
         fundus_dir: Path | list[Path],
         target_topology_dir: Path | list[Path],
         graph_dir: Path | dict[str, Path] | list[Path] | list[dict[str, Path]],
-        dataset_name: Optional[str | list[str]] = None,
+        dataset_name: str | list[str] | None = None,
         *,
-        output_dir: Optional[Path | str] = None,
-        resize_to: Optional[int] = None,
+        output_dir: Path | str | None = None,
+        resize_to: int | None = None,
         mask_optic_disc: bool = False,
-        overwrite: Optional[bool] = None,
+        overwrite: bool | None = None,
         fundus_ext: str | None = None,
         av_ext: str | None = None,
-        av2tree: Optional[AVSegToTreeBase] = None,
-        ignore_recent: Optional[int | datetime] = None,
-        cfg: Optional[BranchDigraphDatasetConfig] = None,
+        av2tree: AVSegToTreeBase | None = None,
+        ignore_recent: int | datetime | None = None,
+        cfg: BranchDigraphDatasetConfig | None = None,
         n_workers: int = 0,
     ) -> Self:
         cfg = cfg or BranchDigraphDatasetConfig()
@@ -1082,8 +1080,8 @@ class BranchDigraphDataset(PygDataset):
         self,
         idx: int | str,
         *,
-        version: Optional[str] = None,
-        augment: Optional[AugmentationCfg | EllipsisType] = ...,
+        version: str | None = None,
+        augment: AugmentationCfg | EllipsisType | None = ...,
         branch_label=False,
         node_label=False,
     ) -> tuple[Mosaic, BranchDigraphSample, BranchDigraphData]:
@@ -1142,7 +1140,7 @@ class BranchDigraphDataset(PygDataset):
         assert digraph.graph is not None
 
         m.views[1].add_image(sample_data.img, "background")
-        m.views[1].add_graph([], nodes_yx=[sample_data.od_yx.numpy(), sample_data.mac_yx.numpy()], name="OD/Macula")
+        m.views[1].add_graph([], nodes_yx=[sample_data.od_yx, sample_data.mac_yx], name="OD/Macula")
         m.views[1]["OD/Macula"].nodes_cmap = {0: "blue", 1: "yellow"}  # type: ignore
 
         solved_tree = digraph.optimize_tree(keep_missing_branch=True)
@@ -1164,12 +1162,12 @@ class BranchDigraphDataset(PygDataset):
         idx: int | str,
         parent_pred: Int1DArray,
         dir_pred: Bool1DArray,
-        fp_pred: Optional[Bool1DArray] = None,
-        av_pred: Optional[Bool1DArray] = None,
+        fp_pred: Bool1DArray | None = None,
+        av_pred: Bool1DArray | None = None,
         *,
         show_gt_graph: bool = True,
-        version: Optional[str] = None,
-        gt_digraph: Optional[VBranchDigraph] = None,
+        version: str | None = None,
+        gt_digraph: VBranchDigraph | None = None,
         branch_label: bool = False,
         simplify: bool = False,
         blood_dir: bool = False,
@@ -1214,7 +1212,7 @@ class BranchDigraphDataset(PygDataset):
         # === Draw Predicted tree ===
         tree = gt_digraph.compute_tree_from_arborescence(parent_pred, dir_pred, fp_pred, keep_missing_branch=True)
 
-        def next_valid_branch(b_id: int) -> Optional[int]:
+        def next_valid_branch(b_id: int) -> int | None:
             while b_id >= B:
                 succs = tree.branch_successors(b_id)
                 if len(succs) == 0:
@@ -1255,8 +1253,8 @@ class BranchDigraphDataset(PygDataset):
         for b in tree.branches(np.arange(B)):
             if fp_pred is not None and fp_pred[b.id] or gt_av[b.id] == 0:
                 # Darken the color of branches without ground truth
-                b.attr["dir_color"] = darken_hex(b.attr["dir_color"], 0.5)
-                b.attr["color"] = darken_hex(b.attr["color"], 0.5)
+                b.attr["dir_color"] = RGB(str(b.attr["dir_color"])).darken(0.5).to_hex()
+                b.attr["color"] = RGB(str(b.attr["color"])).darken(0.5).to_hex()
                 continue
             parent = tree.branch_tree[b.id]
             while parent >= B:
@@ -1372,8 +1370,8 @@ class BranchDigraphDataset(PygDataset):
         val_ratio: float = 0.1,
         *,
         ignore_dataset_type: bool = False,
-        rng_seed: Optional[int] = None,
-        cfg: Optional[BranchDigraphDatasetConfig] = None,
+        rng_seed: int | None = None,
+        cfg: BranchDigraphDatasetConfig | None = None,
         validate_all_graph_versions: bool = True,
     ) -> tuple[BranchDigraphDataset, BranchDigraphDataset, BranchDigraphDataset]:
         """Split the dataset into train, validation and test sets and return corresponding DataLoaders."""
@@ -1459,15 +1457,15 @@ class BranchDigraphDataset(PygDataset):
         fundus_dir: Path | list[Path],
         target_topology_dir: Path | list[Path],
         graph_dir: Path | dict[str, Path] | list[Path] | list[dict[str, Path]],
-        od_dir: Optional[Path | list[Path]] = None,
-        macula_dir: Optional[Path | list[Path]] = None,
+        od_dir: Path | list[Path] | None = None,
+        macula_dir: Path | list[Path] | None = None,
         *,
-        dataset_name: Optional[str | list[str]] = None,
+        dataset_name: str | list[str] | None = None,
         fundus_ext: str | None = None,
         av_ext: str | None = None,
         od_ext: str | None = None,
         macula_ext: str | None = None,
-        ignore_recent: Optional[int | datetime] = None,
+        ignore_recent: int | datetime | None = None,
     ) -> list[SampleSource]:
         if isinstance(fundus_dir, list):
             # === Handle multiple datasets ===

@@ -18,8 +18,8 @@ def torch_interp_bilinear(
     imgs: Tensor,
     y: Tensor,
     x: Tensor,
-    batch_idx: Optional[Tensor] = None,
-    img_shape: Optional[tuple[int, int]] = None,
+    batch_idx: Tensor | None = None,
+    img_shape: tuple[int, int] | None = None,
     legacy: Literal[True] = True,
 ) -> Tensor:
     """2D bilinear interpolation for a batch of images.
@@ -32,10 +32,10 @@ def torch_interp_bilinear(
         A vector of y coordinates with shape (N1, N2, ...).
     x : Tensor
         A vector of x coordinates with shape (N1, N2, ...).
-    batch_idx : Optional[Tensor], optional
+    batch_idx : Tensor | None, optional
         A vector of batch indices with shape (N1, N2, ...), by default None. If None, ``imgs`` is expected to have no batch dimension, and all coordinates in ``coord`` are assumed to belong to the same image.
 
-    img_shape: Optional[tuple[int, int]], optional
+    img_shape: tuple[int, int] | None, optional
         The initial shape of the input images (H, W) that the coordinates refer to, by default None. If not None, the input coordinates are rescaled from the original image size to the actual image size in ``imgs``.
 
     Returns
@@ -95,7 +95,7 @@ def grid_indices(shape: tuple[int, int], device=None) -> Tensor:
     return torch.stack(torch.meshgrid(y, x, indexing="ij"), dim=-1)  # (H, W, 2)
 
 
-def groupby_mean(x: Tensor, group_idx: Tensor, *, num_groups: Optional[int] = None) -> Tensor:
+def groupby_mean(x: Tensor, group_idx: Tensor, *, num_groups: int | None = None) -> Tensor:
     """Compute the mean of values in `x` grouped by `group_idx`.
 
     Parameters

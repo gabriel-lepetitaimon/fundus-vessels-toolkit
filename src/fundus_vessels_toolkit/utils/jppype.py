@@ -4,15 +4,16 @@ import matplotlib
 import numpy as np
 import pandas as pd
 from coloraide import Color
+from glakit.color import RGB
+from glakit.geometry import Point
+from glakit.typing import Bool1DArray
 from jppype import Mosaic, View2D, View2dGroup, imshow, vscode_theme
 from jppype.layers import Layer, LayerGraph, LayerImage, LayerQuiver
 
 from fundus_toolkits import AVLabel
-from fundus_toolkits.utils.color import ColorSpec, parse_color
-from fundus_toolkits.utils.geometric import Point
-from fundus_toolkits.utils.typing import Bool1DArray
 
 from ..vascular_data_objects import VGraph, VTree
+from .bezier import BSpline
 
 AV_COLORS: Dict[AVLabel, str] = {
     AVLabel.BKG: "grey",
@@ -57,13 +58,13 @@ _InteractiveCallback = Callable[[int], None]
 def draw_tree(
     tree: VTree,
     view: View2D | View2dGroup,
-    artery: Optional[bool] = None,
+    artery: bool | None = None,
     name="tree",
     edge_labels=False,
     node_labels=False,
     edge: Literal["bspline", "line", "skeleton", "skeleton-dot"] = "bspline",
     branch_color: Literal["av", "rank", "subtree"] | dict[int, str] = "rank",
-    node_cmap: Optional[dict[int, str]] = None,
+    node_cmap: dict[int, str] | None = None,
     node_dim_roots: bool = True,
     bspline_dir: bool | dict[int, str] = False,
     invert_bspline_dir: bool | Bool1DArray = False,
@@ -71,9 +72,7 @@ def draw_tree(
 ) -> LayerGraph:
     from jppype.utils.geometric import Rect as JPPRect
 
-    from fundus_toolkits.utils.color import darken_hex, lighten_hex
-
-    bsplines = []
+    bsplines: list[BSpline] = []
     layer = tree.jppype_layer(
         edge_map=edge.startswith("skeleton"),
         bspline=edge == "bspline",
@@ -105,11 +104,11 @@ def draw_tree(
 
         for i, path in enumerate(layer._edges_path.copy()):
             n1, n2 = [Point(*nodes_coord[_]) for _ in tree.branch_list[i]]
-            bspline = bsplines[i].extend_bspline(start=n1, end=n2, smoothing=0.5)
+            bspline = bsplines[i].interpolate(start=n1, end=n2, smoothing=0.5)
 
             t = bspline.relative_pos_to_t(0.5)
-            p = Point.from_array(bspline.evaluate(t))
-            tan = Point.from_array(bspline.evaluate_tangent(t, normalized=True)) * 10
+            p = bspline.evaluate(t)
+            tan = bspline.evaluate_tangent(t, normalized=True) * 10
             if not branch_dir[i]:
                 tan = -tan
 
@@ -142,9 +141,9 @@ def draw_tree(
     if node_dim_roots:
         assert node_cmap is not None
         for node_id in tree.root_nodes_ids():
-            node_cmap[int(node_id)] = darken_hex(node_cmap.get(node_id, main_color), 0.3)
+            node_cmap[int(node_id)] = RGB(node_cmap.get(node_id, main_color)).darken(0.3).to_hex()
         for node_id in tree.leaf_nodes_ids():
-            node_cmap[int(node_id)] = lighten_hex(node_cmap.get(node_id, main_color), 0.3)
+            node_cmap[int(node_id)] = RGB(node_cmap.get(node_id, main_color)).lighten(0.3).to_hex()
     layer.nodes_cmap = node_cmap
 
     if branch_color == "rank" and "rank" in tree.node_attr:
@@ -200,7 +199,7 @@ def draw_tree(
 
             yx = (event["y"], event["x"])
             gdata = tree.geometric_data()
-            (branch_id, curve_id), dist = gdata.closest_branches(yx, interpolate=True, return_distance=True)
+            [(branch_id, curve_id)], [dist] = gdata.closest_branches(yx, interpolate=True, return_distance=True)
 
             if dist > 20 or event["button"] == 2:
                 layer.edges_cmap = {b - 1: color if b > 0 else "#777777" for b, color in cmap_cache.items()}
@@ -226,7 +225,8 @@ def draw_tree(
         (view.views[0] if isinstance(view, View2dGroup) else view).on_click(handle_click)
 
     view[name] = layer
-    view[name].domain = JPPRect(*tree.geometric_data().domain.to_int())
+    domain = tree.geometric_data().domain
+    view[name].domain = JPPRect(h=domain.h, w=domain.w, y=domain.top, x=domain.left)
     return layer
 
 
@@ -237,7 +237,7 @@ def draw_trees(
     node_labels=False,
     edge: Literal["bspline", "line", "skeleton"] = "bspline",
     branch_color: Literal["av", "rank", "subtree"] = "rank",
-    node_cmap: Optional[dict[int, str]] = None,
+    node_cmap: dict[int, str] | None = None,
     bspline_dir: bool | Literal["blood"] = False,
     interactive: bool = False,
 ) -> None:
@@ -285,8 +285,8 @@ def draw_graph(
     view: View2D,
     edge: Literal["bspline", "line", "skeleton", "skeleton-dot"] = "bspline",
     branch_color: Literal["av", "subtree", "branch"] | Dict[int, float | str] | Sequence[float | str] = "av",
-    branch_color_scale: Optional[str] = None,
-    av_attr: Optional[str] = None,
+    branch_color_scale: str | None = None,
+    av_attr: str | None = None,
     edge_labels: bool = False,
     node_labels: bool = False,
     name: str = "vessel_graph",

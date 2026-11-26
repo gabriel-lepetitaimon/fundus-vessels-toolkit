@@ -3,7 +3,7 @@ from typing import Annotated, Literal, Optional
 
 import torch
 import torch.nn.functional as F
-from pydantic import AliasChoices, Field, StringConstraints, model_validator
+from pydantic import AliasChoices, Field, StringConstraints
 from torch import Tensor
 from torch.nn import ModuleDict
 from torch_geometric import nn as pyg_nn

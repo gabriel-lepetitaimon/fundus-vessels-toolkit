@@ -159,7 +159,7 @@ class TransformerConvWithPosEncoding(MessagePassing):
         concat: bool = True,
         beta: bool = False,
         dropout: float = 0.0,
-        edge_dim: Optional[int] = None,
+        edge_dim: int | None = None,
         bias: bool = True,
         root_weight: bool = True,
         *,
@@ -281,7 +281,7 @@ class TransformerConvWithPosEncoding(MessagePassing):
         edge_attr: OptTensor,
         index: Tensor,
         ptr: OptTensor,
-        size_i: Optional[int],
+        size_i: int | None,
     ) -> Tensor:
         if self.lin_edge is not None:
             assert edge_attr is not None

@@ -1,12 +1,12 @@
 from types import EllipsisType
-from typing import Literal, Optional
+from typing import Literal
 
 import numpy as np
+from glakit.geometry import IntRect
 
 from fundus_toolkits import FundusData
-from fundus_toolkits.utils.geometric import Rect
-from fundus_vessels_toolkit.utils.bezier import BSpline
 
+from ..utils.bezier import BSpline
 from ..utils.graph.measures import curve_tangent, extract_branch_geometry
 from ..utils.math import intercept_segment
 from ..vascular_data_objects import VBranchGeoData, VGraph
@@ -15,7 +15,7 @@ from ..vascular_data_objects.vtree import VTree
 
 def populate_geometry(
     vgraph: VGraph,
-    vessel_segmentation: Optional[np.ndarray | FundusData] = None,
+    vessel_segmentation: np.ndarray | FundusData | None = None,
     *,
     adaptative_tangents=True,
     bspline_target_error: float = 2,
@@ -56,8 +56,9 @@ def populate_geometry(
 
     if vessel_segmentation is None:
         try:
+            assert geo_data.fundus_data is not None
             vessel_segmentation = geo_data.fundus_data.vessels
-        except AttributeError:
+        except (AttributeError, AssertionError):
             raise ValueError("No vessel segmentation provided and no vessel segmentation found in the graph.") from None
     elif isinstance(vessel_segmentation, FundusData):
         vessel_segmentation = vessel_segmentation.vessels
@@ -121,7 +122,7 @@ def populate_geometry(
         for i, curve, split in zip(valid_curves_id, curves, curve_splits, strict=True):
             if curve is not None and len(split):
                 split_coord = curve[np.stack([split - 1, split])].mean(axis=0)
-                vgraph.split_branch(i, split_coord=split_coord, split_curve_id=split, inplace=True)
+                vgraph.split_branch(int(i), split_coord=split_coord, split_curve_id=split, inplace=True)
 
     if populate_tip_geodata:
         derive_tips_geometry_from_curve_geometry(vgraph, inplace=True)
@@ -163,7 +164,7 @@ def populate_tangent(vgraph: VGraph, *, std: int = 3, tips: bool = True, inplace
                 dist = np.linalg.norm(u21 := n2 - n1)
                 u21 = u21 / (dist + 1e-6)
                 tips_tangents.append(np.array([-u21, u21], dtype=float))
-        geo_data.set_branch_data(VBranchGeoData.Fields.TIPS_TANGENT, tips_tangents, graph_index=False, no_check=True)
+        geo_data.set_branch_data(VBranchGeoData.Fields.TIPS_TANGENT, tips_tangents, no_check=True)
     return vgraph
 
 
@@ -307,8 +308,8 @@ def derive_tips_geometry_from_curve_geometry(
             boundaries = False
 
     # === Calibre ===
-    if calibre == "auto" and gdata.has_branch_data(VBranchGeoData.Fields.CALIBRES):
-        calibre = True
+    if calibre == "auto":
+        calibre = gdata.has_branch_data(VBranchGeoData.Fields.CALIBRES)
     if calibre:
         if isinstance(calibre, bool):
             calibre = 10
@@ -337,6 +338,8 @@ def derive_tips_geometry_from_curve_geometry(
             tangent = "bspline"
         elif gdata.has_branch_data(VBranchGeoData.Fields.TANGENTS):
             tangent = True
+        else:
+            tangent = False
 
     if tangent and (override or not gdata.has_branch_data(VBranchGeoData.Fields.TIPS_TANGENT)):
         tips_tangents = []
@@ -362,7 +365,7 @@ def derive_tips_geometry_from_curve_geometry(
         else:
             if tangent is True:
                 tangent = 10
-            branches_tangents = gdata.branch_data(VBranchGeoData.Fields.TANGENTS, graph_index=False)
+            branches_tangents = gdata.branch_data(VBranchGeoData.Fields.TANGENTS)
             for i, branch_tangent in enumerate(branches_tangents):
                 if branch_tangent:
                     d = branch_tangent.data
@@ -375,21 +378,21 @@ def derive_tips_geometry_from_curve_geometry(
                     tips_tangents.append(np.array([-u21, u21], dtype=float))
                 else:
                     tips_tangents.append(None)
-        gdata.set_branch_data(VBranchGeoData.Fields.TIPS_TANGENT, tips_tangents, graph_index=False, no_check=True)
+        gdata.set_branch_data(VBranchGeoData.Fields.TIPS_TANGENT, tips_tangents, no_check=True)
 
     # === Boundaries ===
     if boundaries == "auto" and gdata.has_branch_data(VBranchGeoData.Fields.BOUNDARIES):
         boundaries = True
     if boundaries:
         tips_bounds = []
-        branches_bounds = gdata.branch_data(VBranchGeoData.Fields.BOUNDARIES, graph_index=False)
+        branches_bounds = gdata.branch_data(VBranchGeoData.Fields.BOUNDARIES)
         for branch_bounds in branches_bounds:
             if branch_bounds:
                 d = branch_bounds.data
                 tips_bounds.append(np.array([d[0], d[-1]]))
             else:
                 tips_bounds.append(None)
-        gdata.set_branch_data(VBranchGeoData.Fields.TIPS_BOUNDARIES, tips_bounds, graph_index=False, no_check=True)
+        gdata.set_branch_data(VBranchGeoData.Fields.TIPS_BOUNDARIES, tips_bounds, no_check=True)
 
     return vgraph
 
@@ -423,8 +426,8 @@ def center_junction_nodes(
     if graph.node_count == 0:
         return graph
 
-    for gdata in graph._geometric_data:
-        tips_data = gdata.tip_data_around_node(attrs=[tangent_tips], graph_index=False)
+    for gdata in graph._geodata:
+        tips_data = gdata.tip_data_around_node(attrs=[tangent_tips])
         all_tips_yx = tips_data["yx"]
         all_tips_t = tips_data[tangent_tips]
 
@@ -444,7 +447,7 @@ def center_junction_nodes(
                 intercepts.append(intercept_segment(a0, a1, b0, b1, a1_bound=False, b1_bound=False).squeeze(0))
             intercepts = np.concatenate(intercepts)
             # intercepts = intercepts[np.isfinite(intercepts).all(axis=1)]
-            intercepts = intercepts[Rect.bounding_box(tips_yx).contains(intercepts)]
+            intercepts = intercepts[IntRect.bounding_box(tips_yx).contains(intercepts)]
             if len(intercepts):
                 gdata._node_coord[node_id] = intercepts.mean(axis=0)
 
@@ -486,14 +489,14 @@ def snap_leaf_nodes_to_tips(graph: VGraph, *, inplace: bool = False) -> VGraph:
     if len(leaf_nodes) == 0:
         return graph
 
-    geodata = graph.geometric_data()
+    geodata = graph.geodata
     for node in graph.nodes(leaf_nodes):
         # Get the branch of the node
-        curve = next(iter(node.adjacent_branches())).curve(geodata)
+        curve = next(iter(node.adjacent_branches())).curve()
         if curve is None or len(curve) == 0:
             continue
 
         new_coord = curve[0 if node.adjacent_branches_first_node[0] else -1]
-        geodata.set_node_coord(new_coord, node.id, graph_index=False)
+        geodata.set_node_coord(new_coord, node.id)
 
     return graph

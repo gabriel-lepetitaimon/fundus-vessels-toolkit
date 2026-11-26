@@ -31,7 +31,7 @@ class SegToGraph:
         min_terminal_branch_calibre_ratio: float = 1,
         max_spurs_length=30,
         simplify_graph: bool = True,
-        simplify_graph_arg: Optional[GraphSimplifyArg] = None,
+        simplify_graph_arg: GraphSimplifyArg | None = None,
         parse_geometry=True,
         adaptative_tangents=True,
         bspline_target_error=1.5,
@@ -105,8 +105,8 @@ class SegToGraph:
     def __call__(
         self,
         vessel_mask: npt.NDArray[np.bool_] | npt.NDArray[np.uint8] | torch.Tensor | str | Path,
-        simplify: Optional[bool] = None,
-        parse_geometry: Optional[bool] = None,
+        simplify: bool | None = None,
+        parse_geometry: bool | None = None,
     ) -> VGraph:
         """
         Extract the graph of the skeleton from a binary image.
@@ -156,7 +156,7 @@ class SegToGraph:
     def skeletonize(
         self,
         vessel_seg: npt.NDArray[np.bool_] | npt.NDArray[np.uint8],
-        mask: Optional[npt.NDArray[np.bool_]] = None,
+        mask: npt.NDArray[np.bool_] | None = None,
     ) -> npt.NDArray[np.bool_]:
         from ..segment_to_graph.skeleton_parsing import detect_skeleton_nodes
         from ..segment_to_graph.skeletonize import skeletonize
@@ -215,8 +215,8 @@ class SegToGraph:
         self,
         skel: npt.NDArray[np.bool_] | torch.Tensor,
         vessels: npt.NDArray[np.bool_] | torch.Tensor,
-        simplify: Optional[bool] = None,
-        parse_geometry: Optional[bool] = None,
+        simplify: bool | None = None,
+        parse_geometry: bool | None = None,
     ) -> VGraph:
         vgraph = self.skel_to_vgraph(skel, vessels)
         if if_none(simplify, self.simplify_graph):

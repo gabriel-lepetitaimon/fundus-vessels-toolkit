@@ -9,21 +9,20 @@ import typing
 import warnings
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, Literal, Optional, Sequence, Tuple, overload
+from typing import Any, Literal, Sequence, overload
 
 import numpy as np
 import numpy.typing as npt
 import torch
+from glakit.typing import PathLike
 
 from steered_cnn.models.steered import SteeredHemelingNet
 
 from fundus_toolkits.models import basic_fundus_pre_postprocessing, cache_model, download_state_dict
-from fundus_toolkits.models.generic_inference import fundus_inference
 from fundus_toolkits.models.pre_postprocessing import PrePostProcessing, TensorSpec
 from fundus_toolkits.utils.fundus import fundus_ROI, gaussian_preprocess_torch
 from fundus_toolkits.utils.image import crop_pad, read_image
 from fundus_toolkits.utils.torch import DeviceLikeType, TensorArray, img_to_torch
-from fundus_toolkits.utils.typing import PathLike
 
 
 class ClassifyAVModel(str, Enum):
@@ -41,7 +40,7 @@ ClassifyAVModels: typing.TypeAlias = Literal["hemeling", "hemeling_steered"] | C
 @overload
 def classify_av(
     fundus_image: npt.NDArray | PathLike | Sequence[PathLike],
-    vessels_mask: Optional[torch.Tensor | npt.NDArray[np.bool_]] = None,
+    vessels_mask: torch.Tensor | npt.NDArray[np.bool_] | None = None,
     *,
     roi_mask: Literal["auto"] | npt.NDArray | torch.Tensor | str | Sequence[str] = "auto",
     model_name: ClassifyAVModel = ClassifyAVModel.HEMELING_STEERED,
@@ -50,7 +49,7 @@ def classify_av(
 @overload
 def classify_av(
     fundus_image: torch.Tensor,
-    vessels_mask: Optional[torch.Tensor | npt.NDArray[np.bool_]] = None,
+    vessels_mask: torch.Tensor | npt.NDArray[np.bool_] | None = None,
     *,
     roi_mask: Literal["auto"] | npt.NDArray | torch.Tensor | str | Sequence[str] = "auto",
     model_name: ClassifyAVModel = ClassifyAVModel.HEMELING_STEERED,
@@ -58,7 +57,7 @@ def classify_av(
 ) -> torch.Tensor: ...
 def classify_av(
     fundus_image: torch.Tensor | npt.NDArray | PathLike | Sequence[PathLike],
-    vessels_mask: Optional[torch.Tensor | npt.NDArray[np.bool_]] = None,
+    vessels_mask: torch.Tensor | npt.NDArray[np.bool_] | None = None,
     *,
     roi_mask: Literal["auto"] | npt.NDArray | torch.Tensor | str | Sequence[str] = "auto",
     model_name: ClassifyAVModel = ClassifyAVModel.HEMELING_STEERED,
@@ -220,7 +219,7 @@ def classification_pre_post_processing(
         case ClassifyAVModel.HEMELING_STEERED:
             return steering_pre_post_processing(565, model_name="hemeling_steered", auto_resize=True)
         case ClassifyAVModel.HEMELING:
-            return basic_fundus_pre_postprocessing(565, model_name="hemeling", auto_resize=True)
+            return basic_fundus_pre_postprocessing(565, model_name="hemeling", auto_resize="approx")
         case _:
             raise ValueError(
                 f"Unknown model: {model_name}.\nAvailable models are: {', '.join(_.value for _ in ClassifyAVModel)}."
@@ -234,7 +233,7 @@ def classification_pre_post_processing(
 #
 ########################################################################################################################
 def steering_pre_post_processing(
-    standard_resolution: Optional[int] = 512, model_name: str = "this steered model", auto_resize=True
+    standard_resolution: int | None = 512, model_name: str = "this steered model", auto_resize=True
 ) -> PrePostProcessing:
     """
     Returns the pre and post processing for the classification model.
@@ -248,9 +247,9 @@ def steering_pre_post_processing(
     def preprocess(
         fundus: TensorArray,
         vessels: torch.Tensor | npt.NDArray[np.bool_],
-        alpha: Optional[torch.Tensor | npt.NDArray[np.float32]] = None,
+        alpha: torch.Tensor | npt.NDArray[np.float32] | None = None,
         device: DeviceLikeType | Literal["auto"] = "auto",
-    ) -> Tuple[Tuple[torch.Tensor, torch.Tensor], Dict[str, Any]]:
+    ) -> tuple[tuple[torch.Tensor, torch.Tensor], dict[str, Any]]:
         if device == "auto":
             device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -260,7 +259,7 @@ def steering_pre_post_processing(
         final_shape = tuple(x.shape[-2:])
         if fundus.ndim == 4:
             final_shape = (x.shape[0],) + final_shape
-        preprocessing_info: Dict[str, Any] = {"final_shape": final_shape}
+        preprocessing_info: dict[str, Any] = {"final_shape": final_shape}
 
         # --- Check vessel map ---
         assert vessels.ndim == fundus.ndim - 1, (
@@ -340,7 +339,7 @@ def steering_pre_post_processing(
 
         return (x, alpha_torch), preprocessing_info
 
-    def postprocess(*model_outputs: torch.Tensor, preprocessing_info: Dict[str, Any]) -> Tuple[torch.Tensor, ...]:
+    def postprocess(*model_outputs: torch.Tensor, preprocessing_info: dict[str, Any]) -> tuple[torch.Tensor, ...]:
         (y,) = model_outputs
         if y.ndim == 3:
             y.unsqueeze_(1)

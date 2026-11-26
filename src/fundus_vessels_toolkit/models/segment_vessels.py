@@ -7,13 +7,9 @@ from __future__ import annotations
 
 __all__ = ["segment_vessels_model", "segment_vessels", "SegmentVesselsModel"]
 
-import typing
 from enum import Enum
-from pathlib import Path
-from typing import Literal, Sequence, TypeAlias, overload
+from typing import Literal, TypeAlias
 
-import numpy as np
-import numpy.typing as npt
 import segmentation_models_pytorch as smp
 import torch
 
@@ -21,10 +17,7 @@ from fundus_toolkits.models import download_state_dict
 from fundus_toolkits.models.cache import cache_model
 from fundus_toolkits.models.generic_inference import fundus_inference
 from fundus_toolkits.models.pre_postprocessing import PrePostProcessing, basic_fundus_pre_postprocessing
-from fundus_toolkits.utils.fundus import fundus_ROI
-from fundus_toolkits.utils.image import crop_pad, read_image
 from fundus_toolkits.utils.torch import DeviceLikeType
-from fundus_toolkits.utils.typing import PathLike
 
 
 class SegmentVesselsModel(str, Enum):

@@ -16,9 +16,9 @@ def incident_branches_similarity(
     l2_features_std: torch.Tensor,
     n_adjacent_branches_1: torch.Tensor,
     n_adjacent_branches_2: torch.Tensor,
-    branch_uvector_1: Optional[torch.Tensor] = None,
-    branch_uvector_2: Optional[torch.Tensor] = None,
-    matchable_nodes: Optional[torch.Tensor] = None,  # noqa: F821
+    branch_uvector_1: torch.Tensor | None = None,
+    branch_uvector_2: torch.Tensor | None = None,
+    matchable_nodes: torch.Tensor | None = None,  # noqa: F821
 ) -> tuple[torch.Tensor, list[list[torch.Tensor]], torch.Tensor]:
     """
     Computes the similarity between two sets of nodes N1 and N2 which have at most B1 and B2 adjacent branches respectively.
@@ -101,7 +101,7 @@ def incident_branches_similarity_rotation_invariant(
     n_incident_branches_2: torch.Tensor,
     branch_uvector_1: torch.Tensor,
     branch_uvector_2: torch.Tensor,
-    matchable_nodes: Optional[torch.Tensor],
+    matchable_nodes: torch.Tensor | None,
     angle_dot_features: int = 0,
 ) -> torch.Tensor:
     """
@@ -145,11 +145,11 @@ def incident_branches_similarity_rotation_invariant(
 def euclidien_matching(
     yx1: np.ndarray,
     yx2: np.ndarray,
-    max_matching_distance: Optional[float] = None,
-    min_distance: Optional[float] = None,
-    density_sigma: Optional[float] = None,
+    max_matching_distance: float | None = None,
+    min_distance: float | None = None,
+    density_sigma: float | None = None,
     gamma: float = 0,
-    matchable: Optional[np.ndarray] = None,
+    matchable: np.ndarray | None = None,
     return_distance: bool = False,
 ) -> np.ndarray:
     """

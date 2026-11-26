@@ -3,15 +3,13 @@ from __future__ import annotations
 import warnings
 from functools import cached_property
 from itertools import pairwise
-from typing import Literal, Optional, Self, TypeGuard, overload
+from typing import Literal, Self, TypeGuard, overload
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
-from networkx import maximum_branching
-
-from fundus_toolkits.utils.geometric import Point
-from fundus_toolkits.utils.typing import (
+from glakit.geometry import Point
+from glakit.typing import (
     Bool1DArray,
     Float1DArray,
     Indices,
@@ -21,6 +19,9 @@ from fundus_toolkits.utils.typing import (
     Int2DArrayLike,
     as_int_1d,
 )
+from networkx import maximum_branching
+
+from fundus_toolkits import AVLabel
 
 from ..utils.cluster import cluster_by_distance
 from ..utils.lookup_array import add_empty_to_lookup, create_removal_lookup, invert_lookup
@@ -36,7 +37,6 @@ from ..utils.tree import (
     tree_node_rank,
 )
 from ..vascular_data_objects import VBranchGeoData, VGraph
-from ..vascular_data_objects.fundus_data import AVLabel
 from ..vascular_data_objects.vtree import VTree
 from .geometry_parsing import derive_tips_geometry_from_curve_geometry
 from .graph_simplification import extend_topology, find_facing_tips
@@ -146,7 +146,7 @@ class LineDigraph:
     def root_mask(self) -> npt.NDArray[np.bool_]:
         return self.line_list[:, 0] == -1
 
-    def find_lines(self, lines: Optional[Int2DArrayLike] = None) -> npt.NDArray[np.int_]:
+    def find_lines(self, lines: Int2DArrayLike | None = None) -> npt.NDArray[np.int_]:
         """Search for lines in the directed graph.
 
         Parameters
@@ -174,10 +174,10 @@ class LineDigraph:
     def search_lines(
         self,
         *,
-        b: Optional[Int1DArrayLike] = None,
-        b0: Optional[Int1DArrayLike] = None,
-        b1: Optional[Int1DArrayLike] = None,
-        b_dirs: Optional[Bool1DArray] = None,
+        b: Int1DArrayLike | None = None,
+        b0: Int1DArrayLike | None = None,
+        b1: Int1DArrayLike | None = None,
+        b_dirs: Bool1DArray | None = None,
     ) -> Bool1DArray:
         """Search for lines in the directed graph based on their b0 and b1 indices.
 
@@ -225,16 +225,16 @@ class VBranchDigraph(LineDigraph):
     def __init__(
         self,
         line_list: npt.NDArray[np.int_],
-        line_p: Optional[Float1DArray] = None,
-        branch_dir_p: Optional[Float1DArray] = None,
-        branch_fp_p: Optional[Float1DArray] = None,
-        branch_av_p: Optional[Float1DArray] = None,
+        line_p: Float1DArray | None = None,
+        branch_dir_p: Float1DArray | None = None,
+        branch_fp_p: Float1DArray | None = None,
+        branch_av_p: Float1DArray | None = None,
         *,
-        graph: Optional[VGraph] = None,
-        branch_count: Optional[int] = None,
-        branch_dir_logit: Optional[Float1DArray] = None,
-        branch_fp_logit: Optional[Float1DArray] = None,
-        branch_av_logit: Optional[Float1DArray] = None,
+        graph: VGraph | None = None,
+        branch_count: int | None = None,
+        branch_dir_logit: Float1DArray | None = None,
+        branch_fp_logit: Float1DArray | None = None,
+        branch_av_logit: Float1DArray | None = None,
     ):
         """A directed graph representing possible reconnections between branches.
 
@@ -245,13 +245,13 @@ class VBranchDigraph(LineDigraph):
         line_list : npt.NDArray[np.int_]
             An array of shape (N, 4) representing the directed edges connecting the branch b0 to the branch b1. Each row is in the format ``(b0, b0_tip, b1, b1_tip)``, where ``b0_tip`` and ``b1_tip`` are in {0, 1} indicates if the branches are connected through their first (0) or second (1) node.
             (Namely: ``graph.branch_list[b0,b0_tip]`` and ``graph.branch_list[b1,b1_tip]``).
-        line_p : Optional[npt.NDArray[np.float_]], optional
+        line_p : npt.NDArray[np.float_] | None, optional
             An array of shape (N,) representing the probabilities of each edge, by default None.
-        branch_dir_p : Optional[npt.NDArray[np.float_]], optional
+        branch_dir_p : npt.NDArray[np.float_] | None, optional
             An array of shape (B,) representing the direction probabilities of each branch, by default None
-        branch_fp_p : Optional[npt.NDArray[np.float_]], optional
+        branch_fp_p : npt.NDArray[np.float_] | None, optional
             An array of shape (B,) representing the false positive probabilities of each branch, by default None
-        branch_av_p : Optional[npt.NDArray[np.float_]], optional
+        branch_av_p : npt.NDArray[np.float_] | None, optional
             An array of shape (B,) representing the artery probabilities of each branch, by default None.
         """  # noqa: E501
         super().__init__(line_list=line_list)
@@ -612,7 +612,7 @@ class VBranchDigraph(LineDigraph):
         max_angle=35,
         tan_max_angle=110,
         pos_tolerance=15,
-        blind_spot: Optional[Point] = None,
+        blind_spot: Point | None = None,
         blind_spot_angle=45,
         check: bool = True,
         split_for_reconnections: bool = True,
@@ -668,7 +668,7 @@ class VBranchDigraph(LineDigraph):
                         max_distance=max_distance,
                         max_angle=max_angle,
                         tan_max_angle=tan_max_angle,
-                        tan_to_hyp_max_angle=tan_to_hyp_max_angle,
+                        tan_to_hyp_max_angle=tan_max_angle,
                         pos_tolerance=pos_tolerance,
                         as_mask=True,
                     )
@@ -869,14 +869,14 @@ class VBranchDigraph(LineDigraph):
     # === DIGRAPH CHECKING ===
     @overload
     def check_lines(
-        self, on_invalid: Literal["raise", "warn", "ignore"] = "ignore", branch_mask: Optional[Bool1DArray] = None
+        self, on_invalid: Literal["raise", "warn", "ignore"] = "ignore", branch_mask: Bool1DArray | None = None
     ) -> bool: ...
     @overload
-    def check_lines(self, on_invalid: Literal["report"], branch_mask: Optional[Bool1DArray] = None) -> str: ...
+    def check_lines(self, on_invalid: Literal["report"], branch_mask: Bool1DArray | None = None) -> str: ...
     def check_lines(
         self,
         on_invalid: Literal["raise", "warn", "ignore", "report"] = "ignore",
-        branch_mask: Optional[Bool1DArray] = None,
+        branch_mask: Bool1DArray | None = None,
     ) -> str | bool:
         msg = "Invalid lines: \n"
         B = self.branch_count
@@ -1146,6 +1146,7 @@ class VBranchDigraph(LineDigraph):
             line_digraph = self
             if branch_lookup is not None:
                 line_digraph = self.branch_reindex(branch_lookup[1:])
+            assert line_digraph.line_p is not None, "The line_p attribute must be set to fix branch skips"
             subtree = tree_connected_components(branch_parents)
             for b1, b0 in enumerate(branch_parents):
                 # If branches are not adjacent (namely if the nodes b0_head != b1_tail) ...
@@ -1179,8 +1180,8 @@ class VBranchDigraph(LineDigraph):
         self,
         branch_parents: Int1DArray,
         branch_dir: Bool1DArray,
-        fp_branch: Optional[Bool1DArray] = None,
-        av_logit: Optional[Float1DArray] = None,
+        fp_branch: Bool1DArray | None = None,
+        av_logit: Float1DArray | None = None,
         *,
         keep_missing_branch: bool = False,
         assign_av: Literal["branch", "subtree", False] = False,
@@ -1193,7 +1194,7 @@ class VBranchDigraph(LineDigraph):
             An array of shape (B,) representing the parent branch of each branch in the optimal arborescence. The root branch has a parent of -1.
         branch_dir : npt.NDArray[np.bool_]
             An array of shape (B,) representing the direction of each branch in the optimal arborescence: True if the branch is oriented from its first node to its second node, False otherwise.
-        fp_branch : Optional[npt.NDArray[np.bool_]], optional
+        fp_branch : npt.NDArray[np.bool_] | None, optional
             An array of shape (B,) representing whether each branch is a false positive. If provided, it will be used to remove false positive branches from the graph and re-index the branch indices accordingly. If not provided, the method will use the ``branch_fp`` method to determine false positive branches. By default, None.
         keep_missing_branch : bool, optional
             Whether to keep missing branches in the output tree. If False (by default), missing branches will be removed from the output tree. If True, missing branches will be kept in the output tree with a parent of -1 and with their most probable direction according to ``self.branch_dir_p``.
@@ -1301,11 +1302,11 @@ class VBranchDigraph(LineDigraph):
     # === UTILS ===
     def lines_info(
         self,
-        b: Optional[int | Int1DArrayLike] = None,
-        sort_by_p: Optional[bool] = None,
+        b: int | Int1DArrayLike | None = None,
+        sort_by_p: bool | None = None,
         *,
-        b0: Optional[int | Int1DArrayLike] = None,
-        b1: Optional[int | Int1DArrayLike] = None,
+        b0: int | Int1DArrayLike | None = None,
+        b1: int | Int1DArrayLike | None = None,
     ) -> pd.DataFrame:
         """Get the lines in the directed graph that start from a given branch.
 
@@ -1313,7 +1314,7 @@ class VBranchDigraph(LineDigraph):
         ----------
         branch : int
             The branch id.
-        sort_by_p : Optional[bool], optional
+        sort_by_p : bool | None, optional
             Whether to sort the lines by their probabilities, by default None.
 
         Returns
@@ -1471,7 +1472,7 @@ def prepare_graph_for_reconnections(
     snap_tip_max_distance: float = 15,
     snap_tip_max_angle: float = 180,
     snap_new_node_max_distance: float = 25,
-    av_attr: Optional[str] = None,
+    av_attr: str | None = None,
     inplace: bool = False,
 ) -> tuple[VGraph, npt.NDArray[np.int_]]:
     """Find reconnection candidates in the graph using a directed line graph approach.
@@ -1499,7 +1500,7 @@ def prepare_graph_for_reconnections(
         The maximum distance between two new nodes created on branches to snap them together as a single new node,
         by default 25.
 
-    av_attr : Optional[str], optional
+    av_attr : str | None, optional
         The name of the branch attribute containing the artery/vein class probabilities. If provided, branches tips who are not connected to any branch of the same class will be considered as endpoints, by default None.
 
     Returns
@@ -1681,7 +1682,7 @@ type DigraphSolver = Literal["exact", "approx"]
 def solve_line_digraph_approx(
     line_list: npt.NDArray[np.int_] | LineDigraph,
     line_p: npt.NDArray[np.float64],
-    branch_dir_p: Optional[npt.NDArray[np.float64]] = None,
+    branch_dir_p: npt.NDArray[np.float64] | None = None,
     ignore_branch_dir_in_MSA: bool = False,
 ) -> tuple[Int1DArray, Bool1DArray]:
     """Resolve the directed graph into an arborescence (a directed tree).
@@ -1694,9 +1695,9 @@ def solve_line_digraph_approx(
         An array of shape (N, 4) representing the directed edges connecting the branch b0 to the branch b1. Each row is in the format ``(b0, b0_tip, b1, b1_tip)``, where ``b0_tip`` and ``b1_tip`` are in {0, 1} indicates if the branches are connected through their first (0) or second (1) node.
         (Namely: ``graph.branch_list[b0,b0_tip]`` and ``graph.branch_list[b1,b1_tip]``).
         The number of branches B is inferred as ``line_list.max() + 1``.
-    line_p : Optional[npt.NDArray[np.float_]], optional
+    line_p : npt.NDArray[np.float_] | None, optional
         An array of shape (N,) representing the probabilities of each edge, by default None.
-    branch_dir_p : Optional[npt.NDArray[np.float_]], optional
+    branch_dir_p : npt.NDArray[np.float_] | None, optional
         An array of shape (B,) representing the direction probabilities of each branch, by default None
     ignore_branch_dir : bool, optional
         Whether to ignore the branch direction i.e. a branch can be both a parent and a daughter at a single node.
@@ -1844,9 +1845,9 @@ def solve_line_digraph_a_star(
         An array of shape (N, 4) representing the directed edges connecting the branch b0 to the branch b1. Each row is in the format ``(b0, b0_tip, b1, b1_tip)``, where ``b0_tip`` and ``b1_tip`` are in {0, 1} indicates if the branches are connected through their first (0) or second (1) node.
         (Namely: ``graph.branch_list[b0,b0_tip]`` and ``graph.branch_list[b1,b1_tip]``).
         The number of branches B is inferred as ``line_list.max() + 1``.
-    line_p : Optional[npt.NDArray[np.float_]], optional
+    line_p : npt.NDArray[np.float_] | None, optional
         An array of shape (N,) representing the probabilities of each edge, by default None.
-    branch_dir_p : Optional[npt.NDArray[np.float_]], optional
+    branch_dir_p : npt.NDArray[np.float_] | None, optional
         An array of shape (B,) representing the direction probabilities of each branch, by default None
     Returns
     -------
@@ -1911,7 +1912,7 @@ def solve_line_digraph_a_star(
             self.p = p
 
         def __lt__(self, other: Self) -> bool:
-            return self.p > other.p
+            return bool(self.p > other.p)
 
         def __eq__(self, other: Self) -> bool:
             return self.p == other.p and self.branch == other.branch and self.branch_line_id == other.branch_line_id

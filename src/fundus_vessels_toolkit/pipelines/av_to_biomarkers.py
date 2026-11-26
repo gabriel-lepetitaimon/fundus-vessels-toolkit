@@ -20,7 +20,7 @@ class FundusAVSegToBiomarkers:
 
     def __call__(
         self,
-        fundus: Optional[FundusData] = None,
+        fundus: FundusData | None = None,
         /,
         *,
         av: Optional[npt.NDArray[np.int_] | torch.Tensor | str | Path] = None,
@@ -34,12 +34,12 @@ class FundusAVSegToBiomarkers:
             biomarkers |= {f"{vtype}_{k}": v for k, v in self.tree_to_biomarkers(tree, fundus).items()}
         return biomarkers
 
-    def to_av_trees(self, fundus: Optional[FundusData] = None) -> Tuple[VTree, VTree]:
+    def to_av_trees(self, fundus: FundusData | None = None) -> Tuple[VTree, VTree]:
         trees = self.avseg_to_tree(fundus)
 
         return trees
 
-    def tree_to_biomarkers(self, tree: VTree, fundus_data: Optional[FundusData] = None) -> Dict[str, pd.DataFrame]:
+    def tree_to_biomarkers(self, tree: VTree, fundus_data: FundusData | None = None) -> Dict[str, pd.DataFrame]:
         from ..vparameters.bifurcations import parametrize_bifurcations
         from ..vparameters.branches import parametrize_branches
 

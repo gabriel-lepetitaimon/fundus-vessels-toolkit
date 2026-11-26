@@ -17,7 +17,7 @@ class ProfilerWatch:
         self.profiler = profiler
         self.t0 = 0
         self.sub_watches = {}
-        self._profiler_token: Optional[Token[ProfilerWatch | None]] = None
+        self._profiler_token: Token[ProfilerWatch | None] | None = None
         self.dt = perf_counter() - t0
         self.total_time = 0
         self.runs = 0
@@ -183,7 +183,7 @@ class Profiler:
         self.watches[name] = watch
         return watch
 
-    def current_watch(self) -> Optional[ProfilerWatch]:
+    def current_watch(self) -> ProfilerWatch | None:
         return self._current_watch.get()
 
     def print_all(self, width=120):

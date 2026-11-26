@@ -1,10 +1,9 @@
-from typing import Iterable, List, Optional, Sequence, Tuple
+from typing import Iterable, Sequence
 
 import numpy as np
 import pandas as pd
 import torch
-
-from fundus_toolkits.utils.geometric import Point, Rect
+from glakit.geometry import IntRect, Point
 
 from ..cpp_extensions.fvt_cpp import compute_intercepts as compute_intercepts_cpp
 from ..cpp_extensions.fvt_cpp import extract_branches_geometry as extract_branches_geometry_cpp
@@ -48,7 +47,7 @@ def track_branches(edge_labels_map, nodes_yx, edge_list) -> list[list[int]]:
 
 @autocast_torch
 def extract_branch_geometry(
-    branch_curves: List[torch.Tensor],
+    branch_curves: list[torch.Tensor],
     segmentation: torch.Tensor,
     adaptative_tangents: bool = True,
     return_calibre: bool = True,
@@ -59,7 +58,7 @@ def extract_branch_geometry(
     curvature_roots_percentile_threshold: float = 0.1,
     bspline_target_error: float = 3,
     split_on_gaps: float = 2,
-) -> Tuple[List[torch.Tensor], ...]:
+) -> tuple[list[torch.Tensor], ...]:
     """Extract geometric properties of vascular branches from their curves coordinates and a vessel segmentation map.
 
 
@@ -338,8 +337,8 @@ def intercept_cones_branches(
     branch_curves: Sequence[torch.Tensor],
     cone_tips_yx: torch.Tensor,
     cone_dirs_vu: torch.Tensor,
-    branch_list: Optional[torch.Tensor] = None,
-    node_yx: Optional[torch.Tensor] = None,
+    branch_list: torch.Tensor | None = None,
+    node_yx: torch.Tensor | None = None,
     *,
     maxDist: float = 200,
     startMaxAngle: float = 50,
@@ -348,7 +347,7 @@ def intercept_cones_branches(
     maxSnapDist: float = 15,
     maxSnapAngle: float = 8,
     interpolateCurves: bool = True,
-) -> List[torch.Tensor]:
+) -> list[torch.Tensor]:
     """
     Find the intercepts of rays with the branches of the graph. Rays are defined by a point, a direction and a maximum distance. The branch curves are defined by their skeleton but may be interpolated according to the graph topology to fill gaps in the skeleton map.
 
@@ -367,10 +366,10 @@ def intercept_cones_branches(
     cone_dirs_vu: torch.Tensor
         An (N, 2) array containing the direction vectors of the rays.
 
-    branch_list : Optional[torch.Tensor]
+    branch_list : torch.Tensor | None
         An edge list representation of the graph connectivity. (Only necessary if ``interpolateCurves`` is True).
 
-    node_yx : Optional[torch.Tensor]
+    node_yx : torch.Tensor | None
         The coordinates of the graph nodes. (Only necessary if ``interpolateCurves`` is True).
 
     maxDist: float
@@ -379,7 +378,7 @@ def intercept_cones_branches(
     startMaxAngle: float
         The maximum angle between the ray direction and the branch tangent at the point of intercept.
 
-    endMaxAngle: Optional[float]
+    endMaxAngle: float | None
         If not None, define the angle at the end of the cone, giving the cone a parabolic shape.
 
     maxSnapDist: float
@@ -439,75 +438,6 @@ def perimeter_from_vertices(coord: np.ndarray, close_loop: bool = True) -> float
         next_coord = next_coord[:-1]
         coord = coord[:-1]
     return np.sum(np.linalg.norm(coord - next_coord, axis=1))
-
-
-def nodes_tangent(
-    nodes_coord: np.ndarray,
-    branch_label_map: np.ndarray,
-    branches_id: Iterable[int] = None,
-    *,
-    gaussian_offset: float = 7,
-    gaussian_std: float = 7,
-):
-    """
-    Compute the vector tangent to the skeleton at given nodes. The vector is directed as a continuation of te skeleton.
-
-    The computed vector is the symmetric of the barycenter of the surrounding skeleton points weighted by a gaussian
-    distribution on the distance to the considered node. Note that the center of the gaussian distribution is offset
-    from the considered node to account for skeleton artefact near the node.
-
-
-    Parameters
-    ----------
-    coord : np.ndarray, shape (N, 2)
-        The coordinates of the nodes to consider.
-    skeleton_map : np.ndarray, shape (H, W)
-        The skeleton map.
-    branch_id : Iterable[int], shape (N,)
-        For each node, the label of the branch it is connected to.
-        If 0, all the branches arround the node will be considered. (This may lead to indesirable results.)
-
-        .. warning::
-
-            The branch_id must follow the same indexing as the skeleton_map: especially the indices must start at 1.
-
-    gaussian_offset : float, optional
-        The offset in pixel of the gaussian weighting the skeleton arround the node. Must be positive.
-        By default: 7.
-    std : float, optional
-        The standard deviation in pixel of the gaussian weighting the skeleton arround the node. Must be positive.
-        By default 7.
-
-    Returns
-    -------
-    np.ndarray, shape (N, 2)
-        The tangent vectors at the given nodes. The vectors are normalized to unit length.
-    """
-    assert len(nodes_coord) == len(branches_id), "coord and branch_id must have the same length"
-    assert nodes_coord.ndim == 2 and nodes_coord.shape[1] == 2, "coord must be a 2D array of shape (N, 2)"
-    N = len(nodes_coord)
-    assert branch_label_map.ndim == 2, "skeleton_map must be a 2D array"
-    assert branch_label_map.shape[0] > 0 and branch_label_map.shape[1] > 0, "skeleton_map must be non empty"
-    assert gaussian_offset > 0, "gaussian_offset must be positive"
-    assert gaussian_std > 0, "gaussian_std must be positive"
-
-    tangent_vectors = np.zeros((N, 2), dtype=np.float64)
-    for i, ((y, x), branch_id) in enumerate(zip(nodes_coord, branches_id, strict=True)):
-        pos = Point(y, x)
-        window_rect = Rect.from_center(pos, 2 * (2 * gaussian_std + gaussian_offset)).intersection(
-            Rect.from_size(branch_label_map.shape)
-        )
-        window = branch_label_map[window_rect.slice()]
-        pos = pos - window_rect.top_left
-
-        skel_points = np.where(window == branch_id if branch_id != 0 else window > 0)
-        skel_points = np.array(skel_points, dtype=np.float64).T
-        skel_points_d = pos.distance(skel_points)
-        skel_points_w = np.exp(-0.5 * (skel_points_d - gaussian_offset) ** 2 / gaussian_std**2)
-        barycenter = np.sum(skel_points * skel_points_w[:, None], axis=0) / np.sum(skel_points_w) - pos
-        tangent_vectors[i] = -barycenter / np.linalg.norm(barycenter)
-
-    return tangent_vectors
 
 
 def compute_inflections_points(yx, dtheta_std=3, theta_std=2, angle_threshold=1.5, sampling=1):

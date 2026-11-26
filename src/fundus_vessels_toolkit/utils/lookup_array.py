@@ -1,10 +1,9 @@
 import warnings
-from typing import Dict, Literal, Mapping, Optional, Tuple, TypeVar, overload
+from typing import Any, Literal, Mapping, Optional, TypeVar, overload
 
 import numpy as np
 import numpy.typing as npt
-
-from fundus_toolkits.utils.typing import Int1DArray, Int1DArrayLike, as_int_1d
+from glakit.typing import Int1DArray, Int1DArrayLike, as_int_1d
 
 from .binary_mask import index_to_mask
 
@@ -12,7 +11,7 @@ T = TypeVar("T")
 DTYPE = TypeVar("DTYPE", bound=np.number)
 
 
-def add_empty_to_lookup(lookup: npt.NDArray[DTYPE], increment_index=True) -> npt.NDArray[DTYPE]:
+def add_empty_to_lookup(lookup: Int1DArray, increment_index=True) -> Int1DArray:
     """
     Add an empty entry to a lookup table: insert a 0 at the beginning of the array and increment all other values by 1.
     """
@@ -23,30 +22,33 @@ def add_empty_to_lookup(lookup: npt.NDArray[DTYPE], increment_index=True) -> npt
         return np.concatenate([-np.ones(1, dtype=dtype), lookup], dtype=dtype)
 
 
-def apply_lookup(
-    array: np.ndarray,
-    mapping: Dict[int, int] | Tuple[npt.NDArray[np.int_], npt.NDArray[np.int_]] | npt.NDArray[np.int_],
+def apply_lookup[DTYPE: np.number](
+    array: np.ndarray[Any, np.dtype[DTYPE]],
+    mapping: dict[int, int] | tuple[Int1DArray, Int1DArray] | Int1DArray,
     apply_inplace_on: np.ndarray | None = None,
-) -> np.ndarray:
-    lookup = mapping
+) -> np.ndarray[Any, np.dtype[DTYPE]]:
     if mapping is None:
         return array
 
     if not isinstance(mapping, np.ndarray):
         lookup = np.arange(len(array), dtype=np.int64)
         if isinstance(mapping, dict):
-            mapping = tuple(zip(*mapping.items(), strict=True))
-        search = mapping[0]
-        replace = mapping[1]
+            mapping_ = tuple(zip(*mapping.items(), strict=True))
+        else:
+            mapping_ = tuple(mapping)
+        search = mapping_[0]
+        replace = mapping_[1]
         if not isinstance(replace, np.ndarray):
             replace = [replace] * len(search)
         for s, r in zip(search, replace, strict=False):
             lookup[lookup == s] = r
+    else:
+        lookup = mapping
 
     if apply_inplace_on is not None:
         apply_inplace_on[:] = lookup[apply_inplace_on]
     try:
-        return lookup if array is None else lookup[array]
+        return lookup[array]  # type: ignore
     except IndexError as e:
         if len(lookup) < array.max() + 1:
             raise ValueError(
@@ -57,7 +59,7 @@ def apply_lookup(
 
 
 def lookup_from_mapping(
-    mapping: Mapping[int, int] | Tuple[npt.NDArray[np.int_], npt.NDArray[np.int_]], lookup_length: int
+    mapping: Mapping[int, int] | tuple[npt.NDArray[np.int_], npt.NDArray[np.int_]], lookup_length: int
 ) -> Int1DArray:
     """
     Create a lookup table from a mapping.
@@ -77,7 +79,7 @@ def lookup_from_mapping(
     return lookup
 
 
-def apply_lookup_on_dict(d: Mapping[int, T], lookup: npt.NDArray[np.int_] | Mapping[int, int]) -> Dict[int, T]:
+def apply_lookup_on_dict(d: Mapping[int, T], lookup: npt.NDArray[np.int_] | Mapping[int, int]) -> dict[int, T]:
     """
     Apply a lookup table on a dictionary. The keys of the dictionary are used as indices in the lookup table.
     """
@@ -160,8 +162,8 @@ def complete_lookup(lookup: Int1DArrayLike, max_index: int, assume_valid=False) 
 def create_removal_lookup(
     removed_mask: npt.ArrayLike,
     *,
-    length: Optional[int] = None,
-    replace_value: Optional[int] = None,
+    length: int | None = None,
+    replace_value: int | None = None,
     add_empty: Literal["increment", "no increment", True, False] = False,
     invert: bool = False,
     return_inverse: Literal[False] = False,
@@ -170,8 +172,8 @@ def create_removal_lookup(
 def create_removal_lookup(
     removed_mask: npt.ArrayLike,
     *,
-    length: Optional[int] = None,
-    replace_value: Optional[int] = None,
+    length: int | None = None,
+    replace_value: int | None = None,
     add_empty: Literal["increment", "no increment", True, False] = False,
     invert: bool = False,
     return_inverse: Literal[True],
@@ -179,8 +181,8 @@ def create_removal_lookup(
 def create_removal_lookup(
     removed_mask: npt.ArrayLike,
     *,
-    length: Optional[int] = None,
-    replace_value: Optional[int] = None,
+    length: int | None = None,
+    replace_value: int | None = None,
     add_empty: Literal["increment", "no increment", True, False] = False,
     invert: bool = False,
     return_inverse: bool = False,
@@ -192,12 +194,12 @@ def create_removal_lookup(
     removed_mask : np.ndarray
         A boolean mask specifying which indices were removed.
 
-    replace_value : Optional[int], optional
+    replace_value : int | None, optional
         The value to replace the removed elements.
 
         If None, the removed elements are replaced by the previous non-deleted index.
 
-    length : Optional[int], optional
+    length : int | None, optional
         The length of the original array before removal. If None, the length is inferred from the removed_mask.
 
     add_empty : Literal["increment", "no increment", True, False], optional
@@ -238,7 +240,7 @@ def create_removal_lookup(
             removed_mask = removed_mask[:length]
     elif removed_mask.dtype != bool:
         raise ValueError("If length is not provided, removed_mask must be a boolean mask.")
-    length = removed_mask.shape[0]
+    length_ = removed_mask.shape[0]
 
     if invert:
         removed_mask = ~removed_mask
@@ -253,7 +255,7 @@ def create_removal_lookup(
             lookup[1:][removed_mask] = replace_value
 
         if return_inverse:
-            inverse = np.arange(length)[~removed_mask]
+            inverse = np.arange(length_)[~removed_mask]
             if add_empty in ["no increment", True]:
                 inverse = np.concatenate(([-1], inverse))
             else:
@@ -264,10 +266,10 @@ def create_removal_lookup(
         lookup = np.cumsum(~removed_mask) - 1
         if replace_value is not None:
             lookup[removed_mask] = replace_value
-        return (lookup, np.arange(length)[~removed_mask]) if return_inverse else lookup  # type: ignore
+        return (lookup, np.arange(length_)[~removed_mask]) if return_inverse else lookup  # type: ignore
 
 
-def invert_lookup(lookup: Int1DArray, max_index: Optional[int] = None) -> Int1DArray:
+def invert_lookup(lookup: Int1DArray, max_index: int | None = None) -> Int1DArray:
     """
     Invert a lookup array. The lookup array must be a 1D array of integers. The output array is a 1D array of length
     max(lookup) + 1. Any -1 index is considered as deleted.
@@ -286,17 +288,18 @@ def invert_lookup(lookup: Int1DArray, max_index: Optional[int] = None) -> Int1DA
     # return inverse[unique_id >= 0]
 
 
-def reorder_array(array: npt.NDArray, indices: npt.NDArray[np.int_], max_index=None) -> npt.NDArray:
+def reorder_array[T: npt.NDArray](array: T, indices: Int1DArrayLike, max_index: int | None = None) -> T:
     """
     Reorder an array according to an index table.
     This is equivalent to array[invert_lookup(indices].
 
     """
+    indices = as_int_1d(indices)
     if max_index is None:
-        max_index = indices.max()
+        max_index = int(indices.max())
     out = np.empty((max_index + 2,) + array.shape[1:], dtype=array.dtype)
     out[indices] = array
-    return out[:-1]
+    return out[:-1].view(type(array))
 
 
 def invert_lookup_legacy(lookup):

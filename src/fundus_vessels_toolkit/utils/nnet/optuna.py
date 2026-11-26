@@ -69,7 +69,7 @@ class GPSamplerCfg(BaseSamplerCfg):
 class RandomSamplerCfg(BaseSamplerCfg):
     type: Literal["Random"] = "Random"
 
-    seed: Optional[int] = Field(default=None)
+    seed: int | None = Field(default=None)
     """Random seed for the random sampler. Default is None (no seed)."""
 
     def create_sampler(self) -> optuna.samplers.RandomSampler:
@@ -384,13 +384,13 @@ class OptunaCfg(BaseModel):
 
     model_config = ConfigDict(use_attribute_docstrings=True, frozen=True)
 
-    storage: Optional[str] = Field(default="sqlite:///tmp/optuna.db", pattern=r"^(sqlite|postgresql|mysql)://")
+    storage: str | None = Field(default="sqlite:///tmp/optuna.db", pattern=r"^(sqlite|postgresql|mysql)://")
     """Optuna storage URL. If None, use a in-memory non-persistent storage. Default is "sqlite:///optuna.db"."""
 
     sampler: SamplerCfg = Field(default_factory=TPESamplerCfg)
     """Optuna sampler specification."""
 
-    pruner: Optional[PrunerCfg] = Field(default=None)
+    pruner: PrunerCfg | None = Field(default=None)
     """Pruner to use for Optuna. Default is None (no pruning)."""
 
     direction: Literal["minimize", "maximize"] = Field(default="maximize")
@@ -456,7 +456,7 @@ class OptunaStudy(optuna.study.Study):
             new_id += 1
         return new_id
 
-    def ask(self, fixed_parameters: Optional[dict[str, Any]] = None) -> Trial:
+    def ask(self, fixed_parameters: dict[str, Any] | None = None) -> Trial:
         trial = super().ask()
         trial.set_user_attr("ID", self.new_trial_id())
         if fixed_parameters is not None:
@@ -511,7 +511,7 @@ def attach_hyperparameter_validators(cls, fields: tuple[str, ...] | None = None)
                 )
 
 
-_current_trial: ContextVar[Optional[Trial]] = ContextVar("current_trial", default=None)
+_current_trial: ContextVar[Trial | None] = ContextVar("current_trial", default=None)
 
 
 class TrialContext:
@@ -519,7 +519,7 @@ class TrialContext:
 
     def __init__(self, trial: Trial):
         self.trial = trial
-        self.token: Optional[Token[Trial | None]] = None
+        self.token: Token[Trial | None] | None = None
 
     def __enter__(self) -> Trial:
         self.token = _current_trial.set(self.trial)
@@ -740,7 +740,7 @@ _BoolHyperParam = Annotated[bool, BeforeValidator(optuna_parse_bool, json_schema
 
 
 def BoolDefaultValidator[T](return_type: type[T], default_factory: Optional[Callable[[], T]] = None) -> BeforeValidator:
-    def validator(value: T | bool, info: ValidationInfo) -> Optional[T]:
+    def validator(value: T | bool, info: ValidationInfo) -> T | None:
         if isinstance(value, str):
             value = optuna_parse_bool(value, info)
         if value is True:
@@ -751,4 +751,4 @@ def BoolDefaultValidator[T](return_type: type[T], default_factory: Optional[Call
             return None
         return value
 
-    return BeforeValidator(validator, json_schema_input_type=_BoolHyperParam | Optional[return_type])
+    return BeforeValidator(validator, json_schema_input_type=_BoolHyperParam | return_type | None)

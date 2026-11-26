@@ -25,7 +25,7 @@ def clean_vtree(vtree: VTree, *, passing_node_min_angle: float = 0, av_attr: str
 @overload
 def disconnect_crossing(
     tree: VTree,
-    nodes: Optional[NodeIndicesLike] = None,
+    nodes: NodeIndicesLike | None = None,
     *,
     redefined_subtree_by: Optional[Literal["TANGENT"] | str] = None,
     fuse_passing_nodes=True,
@@ -35,7 +35,7 @@ def disconnect_crossing(
 @overload
 def disconnect_crossing(
     tree: VTree,
-    nodes: Optional[NodeIndicesLike] = None,
+    nodes: NodeIndicesLike | None = None,
     *,
     redefined_subtree_by: Optional[Literal["TANGENT"] | str] = None,
     fuse_passing_nodes=True,
@@ -44,7 +44,7 @@ def disconnect_crossing(
 ) -> tuple[VTree, NodeIndices]: ...
 def disconnect_crossing(
     tree: VTree,
-    nodes: Optional[NodeIndicesLike] = None,
+    nodes: NodeIndicesLike | None = None,
     *,
     redefined_subtree_by: Optional[Literal["TANGENT"] | str] = None,
     fuse_passing_nodes=True,
@@ -58,7 +58,7 @@ def disconnect_crossing(
     ----------
     tree : VTree
         The tree to simplify.
-    nodes : Optional[NodeIndicesLike], optional
+    nodes : NodeIndicesLike | None, optional
         The nodes to disconnect. If None, all crossing nodes will be disconnected, by default None.
     fuse_passing_nodes : bool, optional
         Whether to fuse the resulting passing nodes after splitting, by default True.

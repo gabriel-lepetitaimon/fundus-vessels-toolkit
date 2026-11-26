@@ -11,17 +11,15 @@ __all__ = [
     "SimplifyTopology",
 ]
 
-from pathlib import Path
 import warnings
 from dataclasses import dataclass
-from typing import List, Literal, Optional, Tuple, TypeAlias, overload
+from pathlib import Path
+from typing import Literal, TypeAlias, overload
 
-import networkx as nx
 import numpy as np
 import numpy.typing as npt
-
-from fundus_toolkits.utils.geometric import Point, distance_matrix
-from fundus_toolkits.utils.typing import FloatPair, Int2DArray, IntPairArrayLike
+from glakit.geometry import Point
+from glakit.typing import FloatPair, Int2DArray, IntPairArrayLike
 
 from ..utils import if_none
 from ..utils.cluster import cluster_by_distance, iterative_reduce_clusters, reduce_clusters
@@ -51,7 +49,7 @@ class ReconnectEndpointsArg(UpdateableDataclass):
     max_distance: float = 30
     max_angle: float = 30
     intercept_snapping_distance: float = 20
-    endpoints_to_endpoints_max_distance: Optional[float] = None
+    endpoints_to_endpoints_max_distance: float | None = None
     tangent: VBranchGeoData.Key | npt.NDArray[np.float64] = VBranchGeoData.Fields.TIPS_TANGENT
     bspline: VBranchGeoData.Key = VBranchGeoData.Fields.BSPLINE
 
@@ -73,16 +71,16 @@ class GraphSimplifyArg(UpdateableDataclass):
 
 def simplify_graph(
     graph: VGraph,
-    arg: Optional[GraphSimplifyArg] = None,
+    arg: GraphSimplifyArg | None = None,
     /,
     *,
-    max_spurs_length: Optional[float] = None,
-    reconnect_endpoints: Optional[bool | ReconnectEndpointsArg] = False,
-    max_cycles_length: Optional[float] = None,
-    junctions_merge_distance: Optional[float] = None,
-    min_orphan_branches_length: Optional[float] = None,
-    simplify_topology: Optional[SimplifyTopology] | None = None,
-    passing_node_min_angle: Optional[float] = None,
+    max_spurs_length: float | None = None,
+    reconnect_endpoints: bool | ReconnectEndpointsArg | None = False,
+    max_cycles_length: float | None = None,
+    junctions_merge_distance: float | None = None,
+    min_orphan_branches_length: float | None = None,
+    simplify_topology: SimplifyTopology | None | None = None,
+    passing_node_min_angle: float | None = None,
     inplace: bool = False,
 ) -> VGraph:
     """
@@ -289,7 +287,7 @@ def cluster_nodes_by_distance(
                 subgraphs = [_ for _ in subgraphs if len(_) > 0]  # Remove empty subgraphs
             edge_lists = []
             for subgraph in subgraphs:
-                # List all combination of node pairs in the subgraph
+                # list all combination of node pairs in the subgraph
                 i, j = np.triu_indices(len(subgraph), k=1)
                 edge_lists.append(np.column_stack((subgraph[i], subgraph[j])))
             edge_list = np.concatenate(edge_lists, axis=0)
@@ -345,7 +343,7 @@ def merge_nodes_by_distance(
     nodes_type: Literal["all", "junction", "endpoints"] = "all",
     relation: None
     | Literal["adjacent", "adjacent-iterative", "not-adjacent", "same-subgraph", "different-subgraph"] = None,
-    only_connected_nodes: Optional[bool] = None,
+    only_connected_nodes: bool | None = None,
     *,
     inplace=False,
     iterative_clustering=False,
@@ -430,10 +428,12 @@ def merge_small_cycles(graph: VGraph, max_cycle_size: float, inplace=False) -> V
 
     """  # noqa: E501
 
+    import networkx as nx
+
     nodes_coord = graph.node_coord()
-    nx_graph = nx.from_numpy_array(graph.node_adjacency_matrix())
+    nx_graph = nx.from_numpy_array(graph.node_adjacency_matrix(), create_using=nx.DiGraph)
     cycles = [_ for _ in nx.chordless_cycles(nx_graph, length_bound=4) if len(_) > 2]
-    cycles_max_dist = [distance_matrix(nodes_coord[cycle]).max() for cycle in cycles]
+    cycles_max_dist = [nodes_coord[cycle].distance_matrix().max() for cycle in cycles]
     cycles = [cycle for cycle, max_dist in zip(cycles, cycles_max_dist, strict=True) if max_dist < max_cycle_size]
     if len(cycles) == 0:
         return graph
@@ -441,7 +441,7 @@ def merge_small_cycles(graph: VGraph, max_cycle_size: float, inplace=False) -> V
     return graph.merge_nodes(cycles, inplace=inplace)
 
 
-def merge_equivalent_branches(graph: VGraph, max_nodes_distance: Optional[float] = None, inplace=False) -> VGraph:
+def merge_equivalent_branches(graph: VGraph, max_nodes_distance: float | None = None, inplace=False) -> VGraph:
     """
     Merge equivalent branches of the vessel graph.
 
@@ -547,10 +547,10 @@ def remove_orphan_nodes(graph: VGraph, inplace=False) -> VGraph:
 def simplify_passing_nodes[T: VGraph](
     graph: T,
     *,
-    not_fusable: Optional[npt.ArrayLike] = None,
-    only_fusable: Optional[npt.ArrayLike] = None,
+    not_fusable: npt.ArrayLike | None = None,
+    only_fusable: npt.ArrayLike | None = None,
     min_angle: float = 0,
-    with_same_branch_attr: Optional[str | list[str] | np.ndarray] = None,
+    with_same_branch_attr: str | list[str] | np.ndarray | None = None,
     inplace=False,
 ) -> T:
     """
@@ -649,7 +649,7 @@ def find_facing_endpoints(
     graph: VGraph,
     max_distance: float = 100,
     max_angle: float = 30,
-    filter: Optional[Literal["closest", "exclusive"]] = "exclusive",
+    filter: Literal["closest", "exclusive"] | None = "exclusive",
     tangent: VBranchGeoData.Key = VBranchGeoData.Fields.TIPS_TANGENT,
 ):
     """
@@ -730,9 +730,9 @@ def extend_topology(
     snapDist: float = 15,
     minSpaceBetweenSplits: float = 15 * 2,
     nodeMergeDistance: float = 15,
-    blind_spot: Optional[Point] = None,
+    blind_spot: Point | None = None,
     blind_spot_angle=45,
-    initial_branch_id_attr: Optional[str] = None,
+    initial_branch_id_attr: str | None = None,
     inplace: bool = False,
 ) -> tuple[VGraph, Int2DArray]:
     """
@@ -800,7 +800,7 @@ def extend_topology(
         branch_tangents,
         branch_list.int(),
         nodes_yx.round().int(),
-        gdata.domain.shape,
+        gdata.domain.to_shape(),
         float(max_distance),
         float(nearConeAngle),
         float(farConeAngle),
@@ -809,7 +809,7 @@ def extend_topology(
         float(snapDist),
         float(minSpaceBetweenSplits),
         float(nodeMergeDistance),
-        tuple(blind_spot) if use_blind_spot else (-1, -1),  # type: ignore
+        blind_spot.tuple if use_blind_spot else (-1, -1),  # type: ignore
         float(blind_spot_angle) if use_blind_spot else 0,
     )
 
@@ -851,14 +851,14 @@ def find_reconnection_candidates(
     *,
     max_distance: float = 100,
     max_angle: float = 30,
-    end_max_angle: Optional[float] = None,
+    end_max_angle: float | None = None,
     snap_max_distance: float = 30,
     snap_max_angle: float = 30,
     snap_min_distance: float = 3,
     interpolate_curve: bool = True,
-    ignore_endpoints: Optional[NodeIndicesLike] = None,
-    endpoint_ids: Optional[NodeIndicesLike | IntPairArrayLike] = None,
-    branch_ids: Optional[BranchIndicesLike] = None,
+    ignore_endpoints: NodeIndicesLike | None = None,
+    endpoint_ids: NodeIndicesLike | IntPairArrayLike | None = None,
+    branch_ids: BranchIndicesLike | None = None,
     tangent_key: VBranchGeoData.Key = VBranchGeoData.Fields.TIPS_TANGENT,
 ) -> npt.NDArray[np.int_]:
     """
@@ -879,7 +879,7 @@ def find_reconnection_candidates(
     max_angle: float
         The maximum angle between the ray direction and the branch tangent at the point of intercept.
 
-    end_max_angle: Optional[float]
+    end_max_angle: float | None
         If not None, define the angle at the end of the cone, giving the cone a parabolic shape.
 
     snap_max_distance: float
@@ -894,17 +894,17 @@ def find_reconnection_candidates(
     interpolate_curve: bool
         If True, the branch curves are interpolated according to the graph topology to fill gaps in the skeleton map.
 
-    ignore_endpoints: Optional[NodeIndicesLike]
+    ignore_endpoints: NodeIndicesLike | None
         A list of endpoints to ignore when searching for reconnection candidates.
 
-    endpoint_ids: Optional[NodeIndicesLike | IntPairArrayLike]
+    endpoint_ids: NodeIndicesLike | IntPairArrayLike | None
         A list of endpoints to consider when searching for reconnection candidates.
         If the provided array is 1D consider it as a list of node indices. If the provided array is 2D consider it as a list of (branch index, tip index) pairs.
         If None, all endpoints are considered.
 
     Returns
     -------
-    intercept_branches: List[npt.NDArray[np.int_]]
+    intercept_branches: list[npt.NDArray[np.int_]]
         A list of length N (number of rays). Each element is an (M, 6) array where each row contains:
         - the index of the branch where the ray originates,
         - the index of the branch tip where the ray originates,
@@ -1099,15 +1099,15 @@ def find_branch_intercepts(
     yx: npt.NDArray[np.float64],
     vu: npt.NDArray[np.float64],
     *,
-    branch_ids: Optional[BranchIndicesLike] = None,
+    branch_ids: BranchIndicesLike | None = None,
     max_distance: float = 100,
     max_angle: float = 30,
-    end_max_angle: Optional[float] = None,
+    end_max_angle: float | None = None,
     snap_max_distance: float = 30,
     snap_min_distance: float = 3,
     snap_max_angle: float = 30,
     interpolate_curve: bool = True,
-) -> List[npt.NDArray[np.int_]]:
+) -> list[npt.NDArray[np.int_]]:
     """
     Find the intercepts of rays with the branches of the graph. Rays are defined by a point, a direction and a maximum distance. The branch curves are defined by their skeleton but may be interpolated according to the graph topology to fill gaps in the skeleton map.
 
@@ -1126,7 +1126,7 @@ def find_branch_intercepts(
     vu: npt.NDArray[np.float64]
         An (N, 2) array containing the direction vectors of the rays.
 
-    branch_ids: Optional[BranchIndicesLike]
+    branch_ids: BranchIndicesLike | None
         If not None, only consider the branches with these indices for the intercepts.
 
     max_distance: float
@@ -1135,7 +1135,7 @@ def find_branch_intercepts(
     max_angle: float
         The maximum angle between the ray direction and the branch tangent at the point of intercept.
 
-    end_max_angle: Optional[float]
+    end_max_angle: float | None
         If not None, define the angle at the end of the cone, giving the cone a parabolic shape.
 
     snap_max_distance: float
@@ -1152,7 +1152,7 @@ def find_branch_intercepts(
 
     Returns
     -------
-    intercept_branches: List[npt.NDArray[np.int_]]
+    intercept_branches: list[npt.NDArray[np.int_]]
         A list of length N (number of rays). Each element is an (M, 4) array where each row contains:
         - the index of the branch where the intercept occurs,
         - the index of the closest point on the branch curve,
@@ -1197,10 +1197,10 @@ def find_endpoints_branches_intercept_legacy(
     angle_tolerance: float = 10,
     intercept_snapping_distance: float = 30,
     *,
-    ignore_endpoints: Optional[npt.NDArray[np.int_]] = None,
+    ignore_endpoints: npt.NDArray[np.int_] | None = None,
     omit_endpoints_to_endpoints: bool = False,
     tangent: VBranchGeoData.Key | npt.NDArray[np.float64] = VBranchGeoData.Fields.TIPS_TANGENT,
-) -> Tuple[npt.NDArray[np.int_], npt.NDArray[np.int_], npt.NDArray[np.float64]]:
+) -> tuple[npt.NDArray[np.int_], npt.NDArray[np.int_], npt.NDArray[np.float64]]:
     """
     Find candidates for reconnecting endpoints to their closest branch in the direction of their tangent.
 
@@ -1360,15 +1360,15 @@ def find_endpoints_branches_intercept_legacy(
 
 def reconnect_endpoints(
     graph: VGraph,
-    arg: Optional[ReconnectEndpointsArg] = None,
+    arg: ReconnectEndpointsArg | None = None,
     /,
     *,
-    max_distance: Optional[float] = None,
-    endpoints_to_endpoints_max_distance: Optional[float] = None,
-    intercept_snapping_distance: Optional[float] = None,
-    max_angle: Optional[float] = None,
-    tangent: Optional[VBranchGeoData.Key | npt.NDArray[np.float64]] = None,
-    bspline: Optional[VBranchGeoData.Key] = None,
+    max_distance: float | None = None,
+    endpoints_to_endpoints_max_distance: float | None = None,
+    intercept_snapping_distance: float | None = None,
+    max_angle: float | None = None,
+    tangent: VBranchGeoData.Key | npt.NDArray[np.float64] | None = None,
+    bspline: VBranchGeoData.Key | None = None,
     inplace=False,
 ) -> VGraph:
     """

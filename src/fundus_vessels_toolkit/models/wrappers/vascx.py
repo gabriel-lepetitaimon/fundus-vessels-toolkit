@@ -18,7 +18,7 @@ from fundus_toolkits.models.pre_postprocessing import DeviceLikeType, basic_fund
 
 
 def circular_mirror_pixel_and_mask(
-    img: npt.NDArray[np.float32], radius: int, cx: Optional[int] = None, cy: Optional[int] = None
+    img: npt.NDArray[np.float32], radius: int, cx: int | None = None, cy: int | None = None
 ):
     shrink_ratio = 0.01
     h, w, c = img.shape

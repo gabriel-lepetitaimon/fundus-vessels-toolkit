@@ -1,20 +1,26 @@
-from typing import Iterable, Optional, Tuple
+from collections.abc import Sequence
 
 import numpy as np
 import numpy.typing as npt
+from glakit.geometry import IntRect
+from glakit.typing import Float2DArray, Float2DArrayLike, Float3DArray, Float3DArrayLike, as_float_2d, as_float_3d
 
 from fundus_toolkits.transform import Transform
-from fundus_toolkits.utils.geometric import Rect
 
 
 def stitch_images(
-    images: Iterable[npt.NDArray[np.float32]],
-    transforms: Iterable[Transform | None],
-    masks: Optional[Iterable[npt.NDArray[np.float32]] | None] = None,
-    max_size: Optional[Tuple[int, int]] = (3000, 3000),
+    images: Sequence[Float3DArrayLike],
+    transforms: Sequence[Transform | None],
+    masks: Sequence[Float2DArrayLike] | None = None,
+    max_size: tuple[int, int] | None = (3000, 3000),
     return_stitch_domain: bool = False,
     return_warped_domains: bool = False,
-) -> npt.NDArray[np.float32] | Tuple[npt.NDArray[np.float32], Rect]:
+) -> (
+    Float3DArray
+    | tuple[Float3DArray, IntRect]
+    | tuple[Float3DArray, list[IntRect]]
+    | tuple[Float3DArray, IntRect, list[IntRect]]
+):
     """
     Stitch images together using the provided transformations.
 
@@ -26,10 +32,10 @@ def stitch_images(
     transforms : Iterable[np.ndarray]
         The transformations to apply to each image.
 
-    masks : Optional[Iterable[np.ndarray]], optional
+    masks : Iterable[np.ndarray] | None, optional
         The masks to apply to weight each pixel of each image in the final stitched image. By default None.
 
-    max_size : Optional[Tuple[int, int]], optional
+    max_size : tuple[int, int] | None, optional
         The maximum size of the stitched image. By default (3000, 3000).
 
     return_stitched_domain : bool, optional
@@ -40,46 +46,51 @@ def stitch_images(
 
     Returns
     -------
-    np.ndarray
+    Float3DArray
         The stitched image.
 
-    Rect
+    IntRect
         The domain of the stitched image if ``return_warped_domain`` is True.
 
-    Tuple[Rect]
+    tuple[IntRect]
         The domain of each warped image if ``return_warped_domains`` is True.
     """
-
+    masks_: list[Float2DArray | None]
     if masks is None:
-        masks = [None for img in images]
+        masks_ = [None] * len(images)
     else:
-        masks = np.asarray(masks)
-        if masks.ndim == 2:
-            masks = [masks] * len(images)
+        all_masks = as_float_3d(masks)
+        if all_masks.shape[0] == 1:
+            masks_ = [all_masks[0]] * len(images)
+        else:
+            masks_ = list(all_masks)
+
+    images_ = [as_float_3d(img) for img in images]
 
     # Get the size of the stitched image
-    warped_rects = []
+    warped_rects: list[IntRect] = []
     transforms = [Transform.identity() if T is None else T for T in transforms]
-    for img, T in zip(images, transforms, strict=True):
-        src_domain = Rect.from_size(img.shape[:2])
+    for img, T in zip(images_, transforms, strict=True):
+        src_domain = IntRect(img.shape[:2])
         warped_rects.append(T.transform_domain(src_domain))
 
-    stitched_domain = Rect.union(*warped_rects).to_int()
-    if max_size is not None and stitched_domain.size not in Rect.from_size(max_size):
-        center0 = transforms[0].transform_domain(Rect.from_size(images[0].shape[:2])).center
-        stitched_domain = stitched_domain.clip_to_size(max_size, center=center0).to_int()
+    stitched_domain = IntRect.union(*warped_rects).as_outer_int()
+    if max_size is not None and stitched_domain.size not in IntRect(max_size):
+        center0 = transforms[0].transform_domain(IntRect(images_[0].shape[:2])).center.round()
+        stitched_domain = stitched_domain & IntRect.from_center(center0, max_size)
 
-    warped_rects = [_.clip(stitched_domain) - stitched_domain.top_left for _ in warped_rects]
+    warped_rects = [(_ & stitched_domain) - stitched_domain.top_left for _ in warped_rects]
 
     # Create the stitched image
-    stitched = np.zeros(tuple(stitched_domain.size) + img.shape[2:], dtype=images[0].dtype)
+    stitched = np.zeros(stitched_domain.to_shape() + images_[0].shape[2:], dtype=images_[0].dtype)
     stitched_w = np.zeros(stitched_domain.size, dtype=np.float32)
 
-    for img, T, mask, warped_rect in zip(images, transforms, masks, warped_rects, strict=True):
-        src_domain = Rect.from_size(img.shape[:2]) - stitched_domain.top_left
+    for img, T, mask, warped_rect in zip(images_, transforms, masks_, warped_rects, strict=True):
+        src_domain = IntRect(img.shape[:2]) - stitched_domain.top_left
         # Warp the image
-        mask = np.ones(img.shape[:2], dtype=np.float32) if mask is None else np.asarray(mask, dtype=np.float32)
-        (img_warped, mask_warped), _ = T.warp([img, mask], src_domain, warped_rect)
+        mask = np.ones(img.shape[:2], dtype=np.float32) if mask is None else mask.astype(dtype=np.float32)
+        img_warped, _ = T.warp(img.astype(np.float32), src_domain.top_left, warped_rect)
+        mask_warped, _ = T.warp(mask, src_domain.top_left, warped_rect)
 
         # Apply the mask to the image
         img_warped = img_warped * mask_warped[..., None]
@@ -103,7 +114,7 @@ def stitch_images(
         out = out + (stitched_domain,)
     if return_warped_domains:
         out = out + (warped_rects,)
-    return out
+    return out  # type: ignore
 
 
 def fundus_circular_fuse_mask(fundus_or_mask: npt.NDArray[np.float32 | np.bool_]):
@@ -114,7 +125,7 @@ def fundus_circular_fuse_mask(fundus_or_mask: npt.NDArray[np.float32 | np.bool_]
 
             mask = fundus_ROI(fundus_or_mask)
         elif fundus_or_mask.ndim == 2:
-            return mask
+            return fundus_or_mask
         else:
             raise ValueError("The input must be a fundus image or a mask.")
     else:

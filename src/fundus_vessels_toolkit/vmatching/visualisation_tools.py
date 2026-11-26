@@ -23,10 +23,10 @@ def inspect_matching(
     dst_graph: VGraph,
     src_raw: np.ndarray,
     dst_raw: np.ndarray,
-    src_features: Optional[pd.DataFrame] = None,
-    dst_features: Optional[pd.DataFrame] = None,
-    branch_matching: Optional[np.ndarray] = None,
-    matching_gt: Optional[np.ndarray] = None,
+    src_features: pd.DataFrame | None = None,
+    dst_features: pd.DataFrame | None = None,
+    branch_matching: np.ndarray | None = None,
+    matching_gt: np.ndarray | None = None,
 ):
     # === INITIALIZATION ===
     # Copy the graphs to avoid modifying the original ones
@@ -223,8 +223,8 @@ def inspect_registration(
     transform: Transform,
     raw1: np.ndarray,
     raw2: np.ndarray,
-    mask1: Optional[np.ndarray] = None,
-    mask2: Optional[np.ndarray] = None,
+    mask1: np.ndarray | None = None,
+    mask2: np.ndarray | None = None,
 ):
     from ..utils.stitching import fundus_circular_fuse_mask, stitch_images
 

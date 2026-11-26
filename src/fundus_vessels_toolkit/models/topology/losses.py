@@ -28,9 +28,9 @@ class CrossEntropyLoss(torch.nn.Module):
         x: Tensor,
         target: Tensor,
         group_idx: Tensor,
-        mask: Optional[Tensor] = None,
-        metagroup_idx: Optional[Tensor] = None,
-        other_group_idx: Optional[Tensor] = None,
+        mask: Tensor | None = None,
+        metagroup_idx: Tensor | None = None,
+        other_group_idx: Tensor | None = None,
     ) -> Tensor:
         """Compute the cross-entropy loss which enforce the selection of one sample per group, given sample-wise logits and group indices.
 
@@ -45,13 +45,13 @@ class CrossEntropyLoss(torch.nn.Module):
         group_idx : Tensor
             A tensor of shape (N,) containing the group affiliation for each sample. The values in `group_idx` should be non-negative integers, and samples with the same group index belong to the same group.
 
-        mask : Optional[Tensor], optional
+        mask : Tensor | None, optional
             A boolean tensor of shape (N,) indicating which group should be included in the loss computation. If None, all samples are included.
 
-        metagroup_idx : Optional[Tensor], optional
+        metagroup_idx : Tensor | None, optional
             A tensor of shape (G,) containing the metagroup affiliation for each group.
 
-        other_group_idx : Optional[Tensor], optional
+        other_group_idx : Tensor | None, optional
             A tensor of shape (N,) containing the group affiliation for each sample according to another grouping scheme, used to apply a penalty to samples belonging to metagroup that are not consistent between the two grouping schemes.
 
         Returns

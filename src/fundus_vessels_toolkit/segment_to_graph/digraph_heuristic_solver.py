@@ -1,19 +1,18 @@
 import itertools
 import warnings
 from dataclasses import dataclass
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import numpy as np
 import numpy.typing as npt
+from glakit.geometry import IntPointArray, Point, PointArray
+from glakit.typing import Bool1DArray, Float1DArray, Int1DArray, as_bool_1d, as_int_1d
 
 from fundus_toolkits import AVLabel, FundusData
-from fundus_toolkits.utils.geometric import Point
 
-from ..utils.cluster import cluster_by_distance
 from ..utils.math import sigmoid
-from ..utils.numpy import np_group_by
 from ..vascular_data_objects import VBranchGeoData, VGraph, VGraphNode, VTree
-from ..vascular_data_objects.vgraph import BranchIndicesLike, NodeIndicesLike
+from .av_tree_parsing import split_av_graph_by_subtree
 
 
 @dataclass
@@ -52,11 +51,11 @@ def build_line_digraph(
     graph: VGraph,
     fundus_data: FundusData,
     *,
-    opt: Optional[LineDigraphOpt] = None,
+    opt: LineDigraphOpt | None = None,
     split_twins=False,
     av_attr: str = "av",
     inplace: bool = False,
-) -> Tuple[
+) -> tuple[
     VGraph,
     npt.NDArray[np.int_],
     npt.NDArray[np.int_],
@@ -73,7 +72,7 @@ def build_line_digraph(
 
     Returns
     -------
-    Tuple[npt.NDArray[np.int_], npt.NDArray[np.bool_], npt.NDArray[np.float64]]
+    tuple[npt.NDArray[np.int_], npt.NDArray[np.bool_], npt.NDArray[np.float64]]
         Three arrays describing the directed line graph.
 
         The first array is its edge list of shape (n_edges, 2) where each row store the index of the parent branch, the index of the child branches and the index of the node connecting them.
@@ -161,26 +160,25 @@ def build_line_digraph(
 
     nodes_yx = geodata.node_coord()
 
-    out_pole_yx = od_yx.numpy()[None, :]
+    out_pole_yx = PointArray(od_yx)
     if macula_yx is not None:
-        in_pole_yx = ((macula_yx - od_yx) * 2 + od_yx).numpy()[None, :]
-        uncertain_yx = macula_yx.numpy()[None, :]
-        uncertain_v = (macula_yx - od_yx).normalized().numpy()[None, :]
+        in_pole_yx = PointArray((macula_yx - od_yx) * 2 + od_yx)
+        uncertain_yx = PointArray(macula_yx)
+        uncertain_v = PointArray((macula_yx - od_yx).normalized())
         UNCERTAIN_COS = 0.9659  # cos(15°)
 
-        def expected_tangent_sim(yx, t):
+        def expected_tangent_sim(yx: IntPointArray, t: PointArray) -> Float1DArray:
             u_out = yx - out_pole_yx
-            norm_u_out = np.linalg.norm(u_out, axis=1) + 1e-3
-            out_influence = (1 / norm_u_out**2)[:, None]
-            u_out /= norm_u_out[:, None]
+            sqr_norm_u_out = u_out.sqr_norm + 1e-3
+            out_influence = (1 / sqr_norm_u_out)[:, None]
+            u_out /= np.sqrt(sqr_norm_u_out)[:, None]
 
             u_in = in_pole_yx - yx
-            norm_u_in = np.linalg.norm(u_in, axis=1) + 1e-3
-            in_influence = (1 / norm_u_in**2)[:, None]
-            u_in /= norm_u_in[:, None]
+            sqr_norm_u_in = u_in.sqr_norm + 1e-3
+            in_influence = (1 / sqr_norm_u_in)[:, None]
+            u_in /= np.sqrt(sqr_norm_u_in)[:, None]
 
-            u_uncertain = yx - uncertain_yx
-            u_uncertain /= np.linalg.norm(u_uncertain, axis=1)[:, None] + 1e-3
+            u_uncertain = (yx - uncertain_yx).normalized()
             uncertain_p = np.clip(1 - (u_uncertain * uncertain_v).sum(axis=1), 0, 1 - UNCERTAIN_COS) / (
                 1 - UNCERTAIN_COS
             )
@@ -189,15 +187,13 @@ def build_line_digraph(
             return (t * expected_t).sum(axis=1) * uncertain_p
     else:
 
-        def expected_tangent_sim(yx, t):
-            expected_t = yx - out_pole_yx
-            expected_t /= np.linalg.norm(expected_t, axis=1)[:, None] + 1e-3
-            return (t * expected_t).sum(axis=1)
+        def expected_tangent_sim(yx: IntPointArray, t: PointArray) -> Float1DArray:
+            return (t * (yx - out_pole_yx).normalized()).sum(axis=1)
 
     # === Compute the probability associated with the orientation of each branch ===
     branches_dir_p = np.zeros((graph.branch_count, 2), dtype=float)
-    branches_calibres: List[VBranchGeoData.Curve] = geodata.branch_data(VBranchGeoData.Fields.CALIBRES)  # type: ignore
-    branches_tangents: List[VBranchGeoData.Tangents] = geodata.branch_data(VBranchGeoData.Fields.TANGENTS)  # type: ignore
+    branches_calibres = geodata.branch_data(VBranchGeoData.Fields.CALIBRES)
+    branches_tangents = geodata.branch_data(VBranchGeoData.Fields.TANGENTS)
     branches_curves = geodata.branch_curve()
     for branch in graph.branches():
         branch_id = branch.id
@@ -238,10 +234,12 @@ def build_line_digraph(
 
         # 2. ... based on the angle between the tangent of the tip and the expected tangent
         # Expected tangent: away from the disc, toward the macula (similar to magnetic field lines)
-        # p_tan = float(expected_tangent_sim(node_yx.numpy(), tip_tangent))
+        # p_tan = float(expected_tangent_sim(node_yx, tip_tangent))
         return +p_dist  # + p_tan # Remove p_tan, direction is checked in the branch
 
-    def branch_to_branch_p(tip_coords, tip_tangents, mean_calibres, av_labels, od_dist, offset=0) -> float:
+    def branch_to_branch_p(
+        tip_coords, tip_tangents, mean_calibres, av_labels, od_dist, offset: float = 0
+    ) -> tuple[float, float]:
         # === Compute the probability that a branch is the parent of another branch ===
         # 1. ... based on the angle between the tangents of the tips of the branches and the distance between the tips
         node_to_node_t = tip_coords[1] - tip_coords[0]
@@ -277,9 +275,11 @@ def build_line_digraph(
         common_p = p_tan * opt.b2b_p_tangent_w + p_av + offset + p_dist
         return common_p + p_calibre, common_p - p_calibre
 
-    def fetch_tangents_calibre_av_labels(branch_ids, first_tip):
-        tip_coords = geodata.tip_coord(branch_ids, first_tip)
-        tip_tangents = geodata.tip_tangent(branch_ids, first_tip)
+    def fetch_tangents_calibre_av_labels(
+        branch_ids: Int1DArray, first_tip: Bool1DArray
+    ) -> tuple[IntPointArray, PointArray, Float1DArray, Int1DArray]:
+        tip_coords = geodata.tip_coord(branch_ids, first_tip=first_tip)
+        tip_tangents = geodata.tip_tangent(branch_ids, first_tip=first_tip)
         calibres = geodata.branch_data(VBranchGeoData.Fields.CALIBRES, branch_ids)
         calibres = np.array([np.nanmean(c.data) if c is not None and len(c.data) else np.nan for c in calibres])
         av_labels = np.array(graph.branch_attr[av_attr][branch_ids], dtype=int)
@@ -295,8 +295,8 @@ def build_line_digraph(
         edge_first_tip.append(tip_id12[::-1])
         edge_probs.append(p21)
 
-    def add_root_edge(node: VGraphNode, tips_tangent=None):
-        node_yx = Point.from_array(nodes_yx[node.id])
+    def add_root_edge(node: VGraphNode, tips_tangent: PointArray | None = None):
+        node_yx = nodes_yx[node.id]
         tangents = node.tips_tangent(geodata) if tips_tangent is None else tips_tangent
         tips = node.adjacent_branches_first_node
         for t, b, first in zip(tangents, node.adjacent_branches(), tips, strict=True):
@@ -384,15 +384,15 @@ def build_line_digraph(
     # 4. VIRTUAL EDGES: CONNECTING ENDPOINTS TO BRANCHES
     for e in range(virtual_edges.shape[0]):
         endpoint_node = graph.node(virtual_edges[e, 0])
-        endp_branch_ids = endpoint_node.adjacent_branch_ids
-        endp_first_tips = endpoint_node.adjacent_branches_first_node
+        endp_branch_ids = as_int_1d(endpoint_node.adjacent_branch_ids)
+        endp_first_tips = as_bool_1d(endpoint_node.adjacent_branches_first_node)
         endp_tip_coords, endp_tips_tangent, endp_mean_calibres, endp_branch_av = fetch_tangents_calibre_av_labels(
             endp_branch_ids, endp_first_tips
         )
 
         node = graph.node(virtual_edges[e, 1])
-        node_branch_ids = node.adjacent_branch_ids
-        node_first_tips = node.adjacent_branches_first_node
+        node_branch_ids = as_int_1d(node.adjacent_branch_ids)
+        node_first_tips = as_bool_1d(node.adjacent_branches_first_node)
         node_tip_coords, node_tips_tangent, node_mean_calibres, node_branch_av = fetch_tangents_calibre_av_labels(
             node_branch_ids, node_first_tips
         )
@@ -429,14 +429,14 @@ def build_line_digraph(
         for endp1, endp2 in itertools.combinations(connected_endp, 2):
             endp1_node = graph.node(endp1)
             endp2_node = graph.node(endp2)
-            endp1_branch_ids = endp1_node.adjacent_branch_ids
-            endp1_first_tips = endp1_node.adjacent_branches_first_node
+            endp1_branch_ids = as_int_1d(endp1_node.adjacent_branch_ids)
+            endp1_first_tips = as_bool_1d(endp1_node.adjacent_branches_first_node)
             endp1_tip_coords, endp1_tips_tangent, endp1_mean_calibres, endp1_branch_av = (
                 fetch_tangents_calibre_av_labels(endp1_branch_ids, endp1_first_tips)
             )
 
-            endp2_branch_ids = endp2_node.adjacent_branch_ids
-            endp2_first_tips = endp2_node.adjacent_branches_first_node
+            endp2_branch_ids = as_int_1d(endp2_node.adjacent_branch_ids)
+            endp2_first_tips = as_bool_1d(endp2_node.adjacent_branches_first_node)
             endp2_tip_coords, endp2_tips_tangent, endp2_mean_calibres, endp2_branch_av = (
                 fetch_tangents_calibre_av_labels(endp2_branch_ids, endp2_first_tips)
             )
@@ -458,7 +458,7 @@ def build_line_digraph(
                     tip_id12 = np.where(first_tip12, 0, 1)
                     add_edge_pair(branch_id12, tip_id12, p12, p21)
                     edge_through_node += [through_node] * 2
-    edge_through_node = np.concatenate([-np.ones(N), edge_through_node])
+    edge_through_node = np.concatenate([-np.ones(N, dtype=int), edge_through_node], dtype=int)
 
     # Relabel the branches that were duplicated
     graph.branch_attr.fillna({av_attr: AVLabel.UNK}, inplace=True)
@@ -477,7 +477,7 @@ def resolve_digraph_to_vtree(
     *,
     av_attr: str = "av",
     pre_filter_line: bool = True,
-    debug_info: Optional[Dict[str, Any]] = None,
+    debug_info: dict[str, Any] | None = None,
 ) -> VTree:
     import networkx as nx
     from networkx.algorithms.tree.branchings import maximum_spanning_arborescence
@@ -639,7 +639,7 @@ def inspect_digraph_solving(
     graph: VGraph,
     *,
     av_attr: str = "av",
-) -> Tuple[Any, VGraph, Tuple[VTree, VTree], Dict[str, Any]]:
+) -> tuple[Any, VGraph, tuple[VTree, VTree], dict[str, Any]]:
     """
     Inspect the digraph solving process.
     This function is used to visualize the digraph solving process and the resulting trees.
@@ -660,7 +660,7 @@ def inspect_digraph_solving(
 
     Returns
     -------
-    Tuple
+    tuple
         A tuple containing the following elements:
         - The mosaic of the views.
         - The graph with the AV labels.

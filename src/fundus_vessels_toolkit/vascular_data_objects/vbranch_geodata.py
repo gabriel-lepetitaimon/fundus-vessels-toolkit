@@ -3,15 +3,15 @@ from __future__ import annotations
 import itertools
 from abc import ABC, ABCMeta, abstractmethod
 from pathlib import Path
-from typing import Any, Dict, List, NamedTuple, Optional, Self, Sequence, Tuple, Type, TypeAlias, TypeVar
+from typing import Any, Dict, NamedTuple, Optional, Self, Sequence, Tuple, Type, TypeAlias, TypeVar
 
 import numpy as np
 import numpy.typing as npt
+from glakit.geometry import IntPointArray, Point, PointArrayLike, as_points
+from glakit.transform import Transform, Translation
+from glakit.typing import Int1DArray, Int1DArrayLike, as_int_1d
 
-from fundus_toolkits.transform import Transform, Translation
-from fundus_toolkits.utils.geometric import Point
-
-from ..utils.bezier import BezierCubic, BSpline
+from ..utils.bezier import BezierCubic, BSpline, BSplineLike
 from ..utils.data_io import NumpyDict, load_numpy_dict, save_numpy_dict
 from ..utils.lookup_array import invert_lookup
 
@@ -28,7 +28,7 @@ class BranchGeoDataEditContext(NamedTuple):
     branch_id: int
 
     #: The curve of the branch.
-    curve: np.ndarray
+    curve: IntPointArray
 
     #: The branch geometrical data (may not have been edited yet)
     geodata_attrs: Dict[str, VBranchGeoDataBase]
@@ -134,12 +134,12 @@ class VBranchGeoDataBase(ABC, metaclass=MetaVBranchGeoDataBase):
         ...
 
     @abstractmethod
-    def split(self, splits_id: List[int], ctx: BranchGeoDataEditContext) -> Sequence[Self]:
+    def split(self, splits_id: list[int], ctx: BranchGeoDataEditContext) -> Sequence[Self]:
         """Split the parametric data at a given position.
 
         Parameters
         ----------
-        splits_id : List[int]
+        splits_id : list[int]
             The curve indices at which to split the parametric data. The first and last indices should correspond to the start and end of the curve (i.e., 0 and len(curve)).
 
         Returns
@@ -150,7 +150,7 @@ class VBranchGeoDataBase(ABC, metaclass=MetaVBranchGeoDataBase):
         ...
 
     @abstractmethod
-    def resample(self, index: npt.NDArray[np.int_], ctx: BranchGeoDataEditContext) -> Self:
+    def resample(self, index: Int1DArray, ctx: BranchGeoDataEditContext) -> Self:
         """Resample the parametric data at the given indices.
 
         Parameters
@@ -231,13 +231,13 @@ class VBranchCurveData(VBranchGeoDataBase):
         data = np.flip(self.data, axis=0)
         return self.__class__(data)
 
-    def split(self, splits_id: List[int], ctx: BranchGeoDataEditContext) -> List[Self]:  # noqa: F821
+    def split(self, splits_id: list[int], ctx: BranchGeoDataEditContext) -> list[Self]:  # noqa: F821
         return [self.__class__(self.data[start:end]) for start, end in itertools.pairwise(splits_id)]
 
     def transform(self, projection: Transform, ctx: BranchGeoDataEditContext) -> Self:
         return self
 
-    def resample(self, index: npt.NDArray[np.int_], ctx: BranchGeoDataEditContext) -> Self:
+    def resample(self, index: Int1DArray, ctx: BranchGeoDataEditContext) -> Self:
         data = self.data[index]
         return self.__class__(data)
 
@@ -301,11 +301,10 @@ class BoundariesData(LeftRightCurveData):
 class VBranchCurveIndex(VBranchGeoDataBase):
     """``VBranchCurveIndex`` stores specific indices of the branch curves."""
 
-    def __init__(self, data: np.ndarray) -> None:
+    def __init__(self, data: Int1DArrayLike) -> None:
         super().__init__()
-        self.data = np.atleast_1d(data).astype(int)
+        self.data = as_int_1d(data)
         self.data.flags.writeable = False
-        assert self.data.ndim == 1, "Branch curve index data must be a 1D array."
 
     def copy(self) -> Self:
         return self.__class__(self.data)
@@ -336,7 +335,7 @@ class VBranchCurveIndex(VBranchGeoDataBase):
         data = np.flip(ctx.curve.shape[0] - 1 - self.data, axis=0)
         return self.__class__(data)
 
-    def split(self, splits_id: List[int], ctx: BranchGeoDataEditContext) -> List[Self]:
+    def split(self, splits_id: list[int], ctx: BranchGeoDataEditContext) -> list[Self]:
         if len(self.data) == 0:
             return [self.__class__(self.data) for _ in range(len(splits_id) - 1)]
 
@@ -356,7 +355,7 @@ class VBranchCurveIndex(VBranchGeoDataBase):
     def transform(self, projection: Transform, ctx: BranchGeoDataEditContext) -> Self:
         return self
 
-    def resample(self, index: npt.NDArray[np.int_], ctx: BranchGeoDataEditContext) -> Self:
+    def resample(self, index: Int1DArray, ctx: BranchGeoDataEditContext) -> Self:
         if self.is_empty():
             return self
         if (inverted := ctx.info.get("inverted_resample_index")) is None:
@@ -376,10 +375,9 @@ class VBranchCurveIndex(VBranchGeoDataBase):
 class VBranchTangents(VBranchGeoDataBase):
     """``VBranchTangents`` is a class that stores the tangents of a branch of a vascular graph."""
 
-    def __init__(self, data: np.ndarray) -> None:
+    def __init__(self, data: PointArrayLike) -> None:
         super().__init__()
-        assert data.ndim == 2 and data.shape[1] == 2, "Tangents must be a 2D array with 2 columns."
-        self.data = data
+        self.data = as_points(data)
         self.data.flags.writeable = False
 
     def copy(self) -> Self:
@@ -398,7 +396,7 @@ class VBranchTangents(VBranchGeoDataBase):
         return not len(self.data)
 
     @classmethod
-    def merge(cls, others: List[Self], ctx: BranchGeoDataEditContext) -> Self:  # type: ignore
+    def merge(cls, others: list[Self], ctx: BranchGeoDataEditContext) -> Self:  # type: ignore
         if all(_ is None for _ in others):
             raise ValueError("Cannot merge empty data.")
         return cls(np.concatenate([_.data for _ in others if _ is not None], axis=0))
@@ -407,7 +405,7 @@ class VBranchTangents(VBranchGeoDataBase):
         data = -np.flip(self.data, axis=0)
         return self.__class__(data)
 
-    def split(self, splits_id: List[int], ctx: BranchGeoDataEditContext) -> List[Self]:
+    def split(self, splits_id: list[int], ctx: BranchGeoDataEditContext) -> list[Self]:
         return [self.__class__(self.data[start:end]) for start, end in itertools.pairwise(splits_id)]
 
     def transform(self, projection: Transform, ctx: BranchGeoDataEditContext) -> Self:
@@ -418,7 +416,7 @@ class VBranchTangents(VBranchGeoDataBase):
             p0 = projection.transform(ctx.curve)
         return self.__class__(p1 - p0)
 
-    def resample(self, index: npt.NDArray[np.int_], ctx: BranchGeoDataEditContext) -> Self:
+    def resample(self, index: Int1DArray, ctx: BranchGeoDataEditContext) -> Self:
         data = self.data[index]
         return self.__class__(data)
 
@@ -465,7 +463,7 @@ class VBranchTipsData(VBranchGeoDataBase):
         return not np.all(np.isnan(self.data))
 
     @classmethod
-    def merge(cls, others: List[Self], ctx: BranchGeoDataEditContext) -> Self:  # type: ignore
+    def merge(cls, others: list[Self], ctx: BranchGeoDataEditContext) -> Self:  # type: ignore
         if all(_ is None for _ in others):
             return cls.create_empty()
         return cls(
@@ -479,7 +477,7 @@ class VBranchTipsData(VBranchGeoDataBase):
         data = np.flip(self.data, axis=0)
         return self.__class__(data)
 
-    def split(self, splits_id: List[int], ctx: BranchGeoDataEditContext) -> List[Self]:
+    def split(self, splits_id: list[int], ctx: BranchGeoDataEditContext) -> list[Self]:
         nan = self.empty_data()
         cls = self.__class__
         return (
@@ -488,7 +486,7 @@ class VBranchTipsData(VBranchGeoDataBase):
             + [cls(np.array([nan, self.data[1]]))]
         )
 
-    def resample(self, index: npt.NDArray[np.int_], ctx: BranchGeoDataEditContext) -> Self:
+    def resample(self, index: Int1DArray, ctx: BranchGeoDataEditContext) -> Self:
         return self
 
     def __eq__(self, other: object) -> bool:
@@ -581,10 +579,10 @@ class VBranchTipsTangents(VBranchTipsData):
 class VBranchBSpline(VBranchGeoDataBase):
     """``VBranchBSpline`` is a class that stores the B-spline representation of a branch of a vascular graph."""
 
-    def __init__(self, data: np.ndarray | BSpline) -> None:
+    def __init__(self, data: BSplineLike) -> None:
         super().__init__()
         if not isinstance(data, BSpline):
-            data = BSpline.from_array(data)
+            data = BSpline.as_bspline(data)
         self.data: BSpline = data
 
     def copy(self) -> Self:
@@ -599,12 +597,12 @@ class VBranchBSpline(VBranchGeoDataBase):
                 return ""
         elif len(self.data) == 0:
             return "The B-spline representation of a branch must have at least one segment."
-        if self.data[0].p0 != Point(*curve[0]) or self.data[-1].p1 != Point(*curve[-1]):
+        if self.data[0].p0 != curve[0] or self.data[-1].p1 != curve[-1]:
             return (
                 f"The B-spline representation of the branch must start at the first point of the curve "
                 f"and end at the last point of the curve. "
                 f"(Data provided: "
-                f"{self.data[0].p0} != {Point(*curve[0])} or {self.data[-1].p1} != {Point(*curve[-1])})"
+                f"{self.data[0].p0} != {curve[0]} or {self.data[-1].p1} != {curve[-1]})"
             )
         return ""
 
@@ -612,11 +610,11 @@ class VBranchBSpline(VBranchGeoDataBase):
         return not len(self.data)
 
     @classmethod
-    def merge(cls, others: List[Self], ctx: BranchGeoDataEditContext) -> Self:  # type: ignore
+    def merge(cls, others: list[Self], ctx: BranchGeoDataEditContext) -> Self:  # type: ignore
         bspline = BSpline()
         for o, other in enumerate(others):
             if other is not None and len(other.data) != 0:
-                bspline += other.data
+                bspline |= other.data
             else:
                 curve = ctx.info["curves"][o]
                 if curve.shape[0] == 1:
@@ -641,7 +639,7 @@ class VBranchBSpline(VBranchGeoDataBase):
     def flip(self, ctx: BranchGeoDataEditContext) -> VBranchBSpline:
         return self.__class__(self.data.flip())
 
-    def split(self, splits_id: List[int], ctx: BranchGeoDataEditContext) -> List[Self]:
+    def split(self, splits_id: list[int], ctx: BranchGeoDataEditContext) -> list[Self]:
         return [self.__class__(BSpline.fit(c)[0]) for c in ctx.info["new_curves"]]
 
     def __repr__(self) -> str:
@@ -652,7 +650,7 @@ class VBranchBSpline(VBranchGeoDataBase):
             return self
         return self.__class__(self.data.transform(projection, round_p=True))
 
-    def resample(self, index: npt.NDArray[np.int_], ctx: BranchGeoDataEditContext) -> Self:
+    def resample(self, index: Int1DArray, ctx: BranchGeoDataEditContext) -> Self:
         return self
 
     def __eq__(self, other: object) -> bool:
@@ -660,16 +658,16 @@ class VBranchBSpline(VBranchGeoDataBase):
 
 
 ####################################################################################################
-class VBranchGeoDescriptor[T_VBranchGeoData](str):
+class VBranchGeoDescriptor[T: VBranchGeoDataBase](str):
     """``VBranchGeoDescriptor`` is a class that describes a branch geometrical attribute."""
 
-    def __new__(cls, name: str, geo_type: Type[T_VBranchGeoData], empty: T_VBranchGeoData) -> Self:
+    def __new__(cls, name: str, geo_type: Type[T], empty: T) -> Self:
         return super().__new__(cls, name)
 
-    def __getnewargs__(self) -> Tuple[str, Type[T_VBranchGeoData], T_VBranchGeoData]:  # type: ignore
+    def __getnewargs__(self) -> Tuple[str, Type[T], T]:  # type: ignore
         return (self.name, self.geo_type, self._empty)
 
-    def __init__(self, name: str, geo_type: Type[T_VBranchGeoData], empty: T_VBranchGeoData) -> None:
+    def __init__(self, name: str, geo_type: Type[T], empty: T) -> None:
         self.geo_type = geo_type
         self._empty = empty
 
@@ -681,7 +679,7 @@ class VBranchGeoDescriptor[T_VBranchGeoData](str):
         return str(self)
 
     @property
-    def empty(self) -> T_VBranchGeoData:
+    def empty(self) -> T:
         return self._empty
 
     def __hash__(self) -> int:
@@ -695,9 +693,7 @@ class VBranchGeoDescriptor[T_VBranchGeoData](str):
         return False
 
     @staticmethod
-    def parse(
-        key: VBranchGeoDataKey, geo_type: Optional[Type[T_VBranchGeoData]] = None
-    ) -> VBranchGeoDescriptor[T_VBranchGeoData]:
+    def parse(key: VBranchGeoDataKey, geo_type: Type[T] | None = None) -> VBranchGeoDescriptor[T]:
         if isinstance(key, Type) and issubclass(key, VBranchGeoDataBase):
             key = VBranchGeoData.Fields.by_type(key)
         if isinstance(key, VBranchGeoDescriptor):
@@ -707,7 +703,7 @@ class VBranchGeoDescriptor[T_VBranchGeoData](str):
                     f"{None if key.geo_type is None else key.geo_type.__name__} (for attribute: {key}). "
                     f"Expected type is: {geo_type.__name__}."
                 )
-            return key
+            return key  # type: ignore
         elif isinstance(key, str):
             assert VBranchGeoData.Fields.has_name(key), f"Unknown VBranchGeoField name: {key}"
             desc = VBranchGeoData.Fields.by_name(key)
@@ -762,13 +758,13 @@ class VBranchGeoFields:
     )
 
     @classmethod
-    def by_type(cls, geo_type: type[T_VBranchGeoData]) -> VBranchGeoDescriptor[T_VBranchGeoData]:
+    def by_type[T: VBranchGeoDataBase](cls, geo_type: type[T]) -> VBranchGeoDescriptor[T]:
         if geo_type is VBranchTangents:
-            return cls.TANGENTS
+            return cls.TANGENTS  # pyright: ignore[reportReturnType]
         if geo_type is VBranchBSpline:
-            return cls.BSPLINE
+            return cls.BSPLINE  # pyright: ignore[reportReturnType]
         if geo_type is VBranchTipsTangents:
-            return cls.TIPS_TANGENT
+            return cls.TIPS_TANGENT  # pyright: ignore[reportReturnType]
 
         raise ValueError(f"Impossible to infer VBranchGeoField from geo type: {geo_type}.")
 
@@ -820,16 +816,16 @@ class VBranchGeoFields:
 
 
 #: The type of curated dictionary of geometric data for branches.
-VBranchGeoDict: TypeAlias = Dict[str, List[T_VBranchGeoData]]
+VBranchGeoDict: TypeAlias = Dict[str, list[VBranchGeoDataBase]]
 
 #: All the types which may be converted to a VBranchGeoData object.
-VBranchGeoDataLike: TypeAlias = np.ndarray | BSpline | VBranchGeoDataBase
+type VBranchGeoDataLike[T: VBranchGeoDataBase] = np.ndarray | BSpline | T
 
 #: All the types which may be used to refer to a VBranchGeoData object.
-VBranchGeoDataKey: TypeAlias = VBranchGeoDescriptor[T_VBranchGeoData] | str | T_VBranchGeoData
+type VBranchGeoDataKey[T: VBranchGeoDataBase] = VBranchGeoDescriptor[T] | str | T
 
 #: The type of uncurated dictionary of geometric data for branches.
-VBranchGeoDictUncurated: TypeAlias = Dict[VBranchGeoDataKey, List[Optional[VBranchGeoDataLike]]]
+VBranchGeoDictUncurated: TypeAlias = Dict[VBranchGeoDataKey, list[VBranchGeoDataLike | None]]
 
 
 class VBranchGeoData:
@@ -855,7 +851,7 @@ class VBranchGeoData:
 
     @staticmethod
     def from_data(
-        data: np.ndarray | BSpline | VBranchGeoDataBase, typehint: Optional[Type[VBranchGeoDataBase]] = None
+        data: np.ndarray | BSpline | VBranchGeoDataBase, typehint: Type[VBranchGeoDataBase] | None = None
     ) -> VBranchGeoDataBase:
         """Create a parametric data object from an array.
 
@@ -890,7 +886,7 @@ class VBranchGeoData:
             raise ValueError(f"Invalid VBranchGeoData type: {type(data)}.")
 
     @staticmethod
-    def registered_type_name(data: VBranchGeoDataBase | List[VBranchGeoDataBase | None]) -> str:
+    def registered_type_name(data: VBranchGeoDataBase | list[VBranchGeoDataBase | None]) -> str:
         if isinstance(data, list):
             data = next(_ for _ in data if _ is not None)
         try:
@@ -964,14 +960,14 @@ class VBranchGeoData:
         )
 
     @staticmethod
-    def save(data: VBranchGeoDict, filename: Optional[str | Path] = None) -> NumpyDict:
+    def save(data: VBranchGeoDict, filename: str | Path | None = None) -> NumpyDict:
         """Save a dictionary of branches geometric data to a numpy dictionary.
 
         Parameters
         ----------
         data :
             The dictionary of branches geometric data to save.
-        filename : Optional[str  |  Path], optional
+        filename : str  |  Path | None, optional
             The file to save the branches geometric data to. If not provided, the data is not saved to a file.
 
 
@@ -990,7 +986,7 @@ class VBranchGeoData:
         return out
 
     @staticmethod
-    def load(filename: str | Path | NumpyDict) -> VBranchGeoDict:
+    def load(filename: str | Path | NumpyDict, branch_count: int) -> VBranchGeoDict:
         """
         Load a dictionary of geometric data from a file.
 
@@ -1017,9 +1013,18 @@ class VBranchGeoData:
             )
             geodata_type = _registered_vbranch_geo_data_types[type_name]
             if VBranchGeoFields.has_name(k) and (geo_fields := VBranchGeoFields.by_name(k)).geo_type is geodata_type:
-                geo_data = [geo_fields.empty if _ is None else VBranchGeoData.from_data(_, geodata_type) for _ in v]
+                empty = geo_fields.empty
             else:
-                geo_data = [VBranchGeoData.from_data(_, geodata_type) if _ is not None else None for _ in v]
+                raise ValueError(f"Unknown field: {k}. Make sure corresponding type was imported.")
+            if isinstance(v, list):
+                field_data: dict[int, np.ndarray] = {i: _ for i, _ in enumerate(v)}  # type: ignore
+            else:
+                assert isinstance(v, dict), f"Invalid data format for field: {k}. Expected list or dict, got {type(v)}."
+                field_data = {int(k): v for k, v in v.items()}  # type: ignore
+            geo_data = [
+                empty if (b_data := field_data.get(b)) is None else VBranchGeoData.from_data(b_data, geodata_type)
+                for b in range(branch_count)
+            ]
             data[k] = geo_data
 
         return data
