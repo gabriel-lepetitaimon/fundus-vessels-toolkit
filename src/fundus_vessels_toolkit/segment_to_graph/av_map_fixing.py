@@ -1,12 +1,10 @@
 import numpy as np
 import numpy.typing as npt
-from skimage.segmentation import expand_labels
 
 from fundus_vessels_toolkit.vascular_data_objects.vgraph import VGraph
 
 from ..utils.rasterization import rasterize_topology
-from ..vascular_data_objects.vbranch_geodata import VBranchGeoData
-from ..vascular_data_objects.vtree import VTree
+from ..vascular_data_objects import VGeoData, VTree
 
 
 def fix_av_map(
@@ -39,7 +37,8 @@ def fix_av_map(
     v_map = rasterize_tree(trees[1]) > 0
 
     if expand_labels_by > 0:
-        from skimage.morphology import binary_dilation, disk
+        from skimage.morphology import disk
+        from skimage.morphology.binary import binary_dilation
 
         a_map = binary_dilation(a_map, disk(expand_labels_by))
         v_map = binary_dilation(v_map, disk(expand_labels_by))
@@ -64,7 +63,7 @@ def rasterize_tree(
     expand: int = 0,
     fill_junctions: bool = True,
     bezier_interpolate: float = 0.5,
-    boundaries_field: VBranchGeoData.Key = VBranchGeoData.Fields.BOUNDARIES,
+    boundaries_field: VGeoData.Key = VGeoData.Keys.BOUNDARIES,
 ) -> npt.NDArray[np.uint64]:
     """
     Rasterize the given vessel tree into a mask with branch indices.
@@ -83,8 +82,8 @@ def rasterize_tree(
     bezier_interpolate : float, optional
         The Bézier interpolation factor. If null, disables Bézier interpolation. Default is 0.5.
 
-    boundaries_field : VBranchGeoData.Key, optional
-        The field in the branch geodata to use for boundaries. Default is VBranchGeoData.Fields.BOUNDARIES.
+    boundaries_field : VGeoData.Key, optional
+        The field in the branch geodata to use for boundaries. Default is VGeoData.Keys.BOUNDARIES.
 
     Returns
     -------
@@ -97,10 +96,7 @@ def rasterize_tree(
         branch_tree=tree.branch_tree,
         branch_dirs=tree.branch_dirs(),
         curves=geodata.branch_curve(),
-        boundaries=[
-            _.data if _ is not None else np.empty((0, 2, 2), dtype=np.int_)
-            for _ in geodata.branch_data(boundaries_field)
-        ],
+        boundaries=geodata.branch_data(boundaries_field),
         nodes_yx=geodata.node_coord(),
         shape=geodata.domain.to_shape(),
         bezier_interpolate=bezier_interpolate,
@@ -129,7 +125,7 @@ def draw_missing_connections(graph: VGraph, out: npt.NDArray, fill_value: int = 
     for branch in graph.branches():
         mean_calibre = None
         curve = branch.curve()
-        calibres = c.data if (c := branch.geodata(VBranchGeoData.Fields.CALIBRES)) is not None else None
+        calibres = c.data if (c := branch.geodata(VGeoData.Keys.CALIBRES)) is not None else None
         n1, n2 = [node.coord() for node in branch.nodes()]
         for bezier in branch.bspline().filling_curves(n1, n2, smoothing=0.5):
             if bezier[0] == bezier[-1]:

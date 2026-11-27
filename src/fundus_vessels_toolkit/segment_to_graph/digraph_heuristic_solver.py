@@ -11,7 +11,7 @@ from glakit.typing import Bool1DArray, Float1DArray, Int1DArray, as_bool_1d, as_
 from fundus_toolkits import AVLabel, FundusData
 
 from ..utils.math import sigmoid
-from ..vascular_data_objects import VBranchGeoData, VGraph, VGraphNode, VTree
+from ..vascular_data_objects import VGeoData, VGraph, VGraphNode, VTree
 from .av_tree_parsing import split_av_graph_by_subtree
 
 
@@ -192,8 +192,8 @@ def build_line_digraph(
 
     # === Compute the probability associated with the orientation of each branch ===
     branches_dir_p = np.zeros((graph.branch_count, 2), dtype=float)
-    branches_calibres = geodata.branch_data(VBranchGeoData.Fields.CALIBRES)
-    branches_tangents = geodata.branch_data(VBranchGeoData.Fields.TANGENTS)
+    branches_calibres = geodata.branch_data(VGeoData.Keys.CALIBRES)
+    branches_tangents = geodata.branch_data(VGeoData.Keys.TANGENTS)
     branches_curves = geodata.branch_curve()
     for branch in graph.branches():
         branch_id = branch.id
@@ -205,7 +205,7 @@ def build_line_digraph(
         p_calibre = 0
         calibre = branches_calibres[branch_id]
         if calibre is not None and len(calibre.data) > 40:
-            calibre = calibre.data[calibre.data < 30]  # TODO: Remove this line when the calibre data is fixed
+            calibre = calibre[calibre < 30]  # TODO: Remove this line when the calibre data is fixed
             n = len(calibre)
             calibre = np.nanmedian(calibre[: n // 2]) - np.nanmedian(calibre[n // 2 :])
             p_calibre = sigmoid(calibre / 3, antisymmetric=True)
@@ -213,8 +213,8 @@ def build_line_digraph(
         # 2. ... based on its tangents
         p_tan = 0
         if branches_tangents[branch_id] is not None:
-            assert len(branches_tangents[branch_id].data), f"Branch {branch_id} has no tangent data."
-            p_tan = expected_tangent_sim(branches_curves[branch_id], branches_tangents[branch_id].data).mean()
+            assert len(branches_tangents[branch_id]), f"Branch {branch_id} has no tangent data."
+            p_tan = expected_tangent_sim(branches_curves[branch_id], branches_tangents[branch_id]).mean()
 
         p_dir = p_tan * 0.3 + p_calibre * 0.7
         p_dir *= sigmoid(len(curve) / 50, antisymmetric=True)
@@ -280,8 +280,8 @@ def build_line_digraph(
     ) -> tuple[IntPointArray, PointArray, Float1DArray, Int1DArray]:
         tip_coords = geodata.tip_coord(branch_ids, first_tip=first_tip)
         tip_tangents = geodata.tip_tangent(branch_ids, first_tip=first_tip)
-        calibres = geodata.branch_data(VBranchGeoData.Fields.CALIBRES, branch_ids)
-        calibres = np.array([np.nanmean(c.data) if c is not None and len(c.data) else np.nan for c in calibres])
+        calibres = geodata.branch_data(VGeoData.Keys.CALIBRES, branch_ids)
+        calibres = np.array([np.nanmean(c) if len(c) > 0 and not np.isnan(c).all() else np.nan for c in calibres])
         av_labels = np.array(graph.branch_attr[av_attr][branch_ids], dtype=int)
         return tip_coords, tip_tangents, calibres, av_labels
 
@@ -297,7 +297,7 @@ def build_line_digraph(
 
     def add_root_edge(node: VGraphNode, tips_tangent: PointArray | None = None):
         node_yx = nodes_yx[node.id]
-        tangents = node.tips_tangent(geodata) if tips_tangent is None else tips_tangent
+        tangents = node.tips_tangent() if tips_tangent is None else tips_tangent
         tips = node.adjacent_branches_first_node
         for t, b, first in zip(tangents, node.adjacent_branches(), tips, strict=True):
             edge_list.append([-1, b.id])

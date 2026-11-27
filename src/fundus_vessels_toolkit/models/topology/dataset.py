@@ -44,7 +44,7 @@ from ...utils.exceptions import CheckReport
 from ...utils.nnet.experiment import ExperimentRun
 from ...utils.numpy import np_group_by
 from ...utils.profiling import watch
-from ...vascular_data_objects import VBranchGeoData, VTree
+from ...vascular_data_objects import VGeoData, VTree
 from .data import BranchDigraphData
 from .data_augmentation import AugmentationCfg, AugmentationField
 
@@ -578,9 +578,9 @@ class SampleSource:
             # === 3. Load, preprocess and save graphes ===
             with watch("Load and preprocess graphes"):
                 GEO_ATTRS = [
-                    VBranchGeoData.Fields.TANGENTS,
-                    VBranchGeoData.Fields.TIPS_TANGENT,
-                    VBranchGeoData.Fields.CALIBRES,
+                    VGeoData.Keys.TANGENTS,
+                    VGeoData.Keys.TIPS_TANGENT,
+                    VGeoData.Keys.CALIBRES,
                 ]
                 graphes: dict[str, Path] = (
                     copy.copy(self.graphes) if isinstance(self.graphes, dict) else {"": self.graphes}

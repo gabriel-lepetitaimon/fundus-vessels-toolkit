@@ -12,7 +12,7 @@ from fundus_toolkits import FundusData
 from ..utils.graph.measures import extract_bifurcations_parameters as extract_bifurcations_parameters
 from ..utils.math import intercept_segment_norm_dist, modulo_pi
 from ..utils.numpy import np_cross_2d
-from ..vascular_data_objects import VBranchGeoData, VGeometricData, VTree
+from ..vascular_data_objects import VGeoData, VTree
 
 
 @overload
@@ -75,8 +75,8 @@ BIFURCATIONS_BIOMARKERS: list[str] = list(bifurcations_biomarkers(*((1,) * 5), a
 def parametrize_bifurcations(
     vtree: VTree,
     *,
-    calibre_tip=VBranchGeoData.Fields.TIPS_CALIBRE,
-    tangent_tip=VBranchGeoData.Fields.TIPS_TANGENT,
+    calibre_tip=VGeoData.Keys.TIPS_CALIBRE,
+    tangent_tip=VGeoData.Keys.TIPS_TANGENT,
     strahler_field: str | None = "strahler",
     branch_rank_field: str | None = "rank",
     fundus_data: FundusData | None = None,
@@ -105,10 +105,10 @@ def parametrize_bifurcations(
         The VTree to analyze.
 
     calibre: str
-        The field of the VBranchGeoData containing the calibres. Use the standard 'TIPS_CALIBRE' field by default.
+        The field of the VGeoData containing the calibres. Use the standard 'TIPS_CALIBRE' field by default.
 
     tangent: str
-        The field of the VBranchGeoData containing the tangents. Use the standard 'TIPS_TANGENT' field by default.
+        The field of the VGeoData containing the tangents. Use the standard 'TIPS_TANGENT' field by default.
 
     strahler_field: str
         The branch attribute containing the Strahler numbers (if the attribute is empty, computes it).
@@ -273,9 +273,9 @@ def split_complex_bifurcations(
     topo_field: str | None = None,
     *,
     extend_parent_labels: bool = False,
-    geodata: VGeometricData | int | None = None,
-    calibre_tip=VBranchGeoData.Fields.TIPS_CALIBRE,
-    tangent_tip=VBranchGeoData.Fields.TIPS_TANGENT,
+    geodata: VGeoData | int | None = None,
+    calibre_tip=VGeoData.Keys.TIPS_CALIBRE,
+    tangent_tip=VGeoData.Keys.TIPS_TANGENT,
     inplace: bool = False,
 ) -> VTree:
     """Split complex bifurcations (with more than 2 successors) into simple bifurcations and reorder branches index to ensure that the main branch has the lowest index.
@@ -487,9 +487,9 @@ def reorder_branch_by_bifurcations(
     vtree: VTree,
     rank_field: str | None = None,
     *,
-    geodata: VGeometricData | int | None = None,
-    calibre_tip=VBranchGeoData.Fields.TIPS_CALIBRE,
-    tangent_tip=VBranchGeoData.Fields.TIPS_TANGENT,
+    geodata: VGeoData | int | None = None,
+    calibre_tip=VGeoData.Keys.TIPS_CALIBRE,
+    tangent_tip=VGeoData.Keys.TIPS_TANGENT,
     apply_branch_reordering: bool = True,
 ) -> npt.NDArray[np.int_]:
     """Sort the branch IDs by bifurcations.
@@ -599,7 +599,7 @@ def assign_strahler_number(vtree: VTree, field: str = "strahler") -> VTree:
         The VTree to analyze.
 
     field:
-        The field of the VBranchGeoData to store the Strahler numbers.
+        The field of the branch data to store the Strahler numbers.
 
     Returns
     -------

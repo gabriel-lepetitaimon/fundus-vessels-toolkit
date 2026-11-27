@@ -36,8 +36,7 @@ from ..utils.tree import (
     tree_distance,
     tree_node_rank,
 )
-from ..vascular_data_objects import VBranchGeoData, VGraph
-from ..vascular_data_objects.vtree import VTree
+from ..vascular_data_objects import VGraph, VTree
 from .geometry_parsing import derive_tips_geometry_from_curve_geometry
 from .graph_simplification import extend_topology, find_facing_tips
 from .tree_topology import TreeTopology, highest_topo_plausibility

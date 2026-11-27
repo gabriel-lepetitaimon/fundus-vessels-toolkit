@@ -14,7 +14,7 @@ from ..utils.cpp_extensions.fvt_cpp import parse_skeleton as parse_skeleton_cpp
 from ..utils.cpp_extensions.fvt_cpp import parse_skeleton_with_cleanup as parse_skeleton_with_cleanup_cpp
 from ..utils.lookup_array import create_removal_lookup
 from ..utils.torch import autocast_torch
-from ..vascular_data_objects import VBranchGeoData, VGeometricData, VGraph
+from ..vascular_data_objects import VGeoData, VGraph
 
 
 def segmentation_to_vgraph(
@@ -161,7 +161,7 @@ def skeleton_to_vgraph(
         branch_list = del_lookup[branch_list]
         nodes_yx = np.delete(nodes_yx, orphan_nodes, axis=0)
 
-    geo_data = VGeometricData(
+    geo_data = VGeoData(
         nodes_coord=nodes_yx,
         branches_curve=[_.numpy() for _ in branches_curve],
         domain=labels.shape,
@@ -170,12 +170,12 @@ def skeleton_to_vgraph(
     if vessels is not None and clean_branches_tips > 0:
         tangents, calibres, boundaries = [], [], []
         for t in outs[-1]:
-            tangents.append(VBranchGeoData.Fields.TIPS_TANGENT.geo_type(t[:, :2].numpy()))
-            calibres.append(VBranchGeoData.Fields.TIPS_CALIBRE.geo_type(t[:, 2].numpy()))
-            boundaries.append(VBranchGeoData.Fields.TIPS_BOUNDARIES.geo_type(t[:, 3:7].reshape(2, 2, 2).numpy()))
-        geo_data.set_branch_data(VBranchGeoData.Fields.TIPS_TANGENT, tangents)
-        geo_data.set_branch_data(VBranchGeoData.Fields.TIPS_CALIBRE, calibres)
-        geo_data.set_branch_data(VBranchGeoData.Fields.TIPS_BOUNDARIES, boundaries)
+            tangents.append(VGeoData.Keys.TIPS_TANGENT.geo_type(t[:, :2].numpy()))
+            calibres.append(VGeoData.Keys.TIPS_CALIBRE.geo_type(t[:, 2].numpy()))
+            boundaries.append(VGeoData.Keys.TIPS_BOUNDARIES.geo_type(t[:, 3:7].reshape(2, 2, 2).numpy()))
+        geo_data.set_branch_data(VGeoData.Keys.TIPS_TANGENT, tangents)
+        geo_data.set_branch_data(VGeoData.Keys.TIPS_CALIBRE, calibres)
+        geo_data.set_branch_data(VGeoData.Keys.TIPS_BOUNDARIES, boundaries)
 
     return VGraph(branch_list, geo_data, node_count=len(nodes_yx))
 

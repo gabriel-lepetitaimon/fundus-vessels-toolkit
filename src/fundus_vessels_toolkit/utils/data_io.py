@@ -7,7 +7,7 @@ from typing import Literal, Mapping, Sequence, TypeAlias
 import numpy as np
 import numpy.typing as npt
 
-type NumpyDict = dict[str, npt.NDArray] | dict[str, "NumpyDict"]
+type NumpyDict = dict[str, "np.ndarray | NumpyDict"]
 
 SEP = "/"
 
@@ -32,11 +32,8 @@ def save_numpy_dict(
 
     def recursive_flatten_dict(d, parent_key=""):
         items = []
-        if isinstance(d, list):
-            d = {"[" + str(i) + "]": v for i, v in enumerate(d)}
         for k, v in d.items():
             assert SEP not in k, f"Separator '{SEP}' is not allowed in keys, but found in '{k}'"
-            assert k[0] != "[" or k[-1] != "]", f"Key '{k}' cannot start with '['and end with']'."
             new_key = parent_key + SEP + k if parent_key else k
             if isinstance(v, dict):
                 items.extend(recursive_flatten_dict(v, new_key).items())
@@ -50,7 +47,9 @@ def save_numpy_dict(
         np.savez_compressed(file_path, **recursive_flatten_dict(data_dict), allow_pickle=allow_pickle)
 
 
-def load_numpy_dict(file_path: str | Path, legacy: bool = False) -> NumpyDict:
+def load_numpy_dict(file_path: str | Path | NumpyDict, legacy: bool = False) -> NumpyDict:
+    if isinstance(file_path, dict):
+        return file_path
     if legacy:
         import sys
 
@@ -62,21 +61,10 @@ def load_numpy_dict(file_path: str | Path, legacy: bool = False) -> NumpyDict:
 
     data_dict = {}
     for k, v in data.items():
-        keys = k.split("/")
-        d: NumpyDict = data_dict
-        is_keys_list = [key[0] == "[" and key[-1] == "]" for key in keys]
-        keys = [int(key[1:-1]) if is_list else key for key, is_list in zip(keys, is_keys_list, strict=True)]
-        for key, is_list, next_is_list in zip(keys[:-1], is_keys_list[:-1], is_keys_list[1:], strict=True):
-            if is_list:
-                assert isinstance(d, list)
-                while len(d) <= key:
-                    d.append([] if next_is_list else {})
-                d = d[key]
-            else:
-                d = d.setdefault(key, [] if next_is_list else {})
-        if is_keys_list[-1]:
-            while len(d) <= keys[-1]:
-                d.append(None)
+        keys = k.split(SEP)
+        d = data_dict
+        for key in keys[:-1]:
+            d = d.setdefault(key, {})
         d[keys[-1]] = v
 
     return data_dict

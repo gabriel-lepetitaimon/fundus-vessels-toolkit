@@ -23,8 +23,7 @@ from ...segment_to_graph.vbranch_digraph import (
 from ...utils import if_none
 from ...utils.profiling import watch
 from ...utils.tree import tree_connected_components
-from ...vascular_data_objects import VBranchGeoData
-from ...vascular_data_objects.vgeometric_data import VGeometricData
+from ...vascular_data_objects import VGeoData
 from .data_augmentation import AugmentationCfg, AugmentationField, deteriorate_graph
 
 
@@ -321,8 +320,8 @@ class BranchDigraphData(PygData):
         ]
 
         branch_tip_pos = geodata.tip_coord()
-        branch_tip_tan = geodata.tip_tangent() if geodata.has_branch_data(VBranchGeoData.Fields.TIPS_TANGENT) else None
-        CAL = VBranchGeoData.Fields.TIPS_CALIBRE
+        branch_tip_tan = geodata.tip_tangent() if geodata.has_branch_data(VGeoData.Keys.TIPS_TANGENT) else None
+        CAL = VGeoData.Keys.TIPS_CALIBRE
         branch_tip_calibre = geodata.tip_data(CAL) if geodata.has_branch_data(CAL) else None
 
         valid_root_tips = np.zeros((digraph.branch_count, 2), dtype=np.bool_)
@@ -464,7 +463,7 @@ class BranchDigraphData(PygData):
                         mac_center = Point(od_center.y, od_center.x - fundus_shape[1] // 2)
 
             if clear_geometric_data:
-                branch_digraph.graph.geometric_data().clear_attribute(all_except=VBranchGeoData.Fields.CALIBRES)
+                branch_digraph.graph.geometric_data().clear_attribute(all_except=VGeoData.Keys.CALIBRES)
             if augment_opts.hsv_jitter is not None:
                 with p.sub("Color Augmentation") as p_aug:
                     with p_aug.sub("hsv jitter"):
@@ -522,9 +521,9 @@ class BranchDigraphData(PygData):
         """  # noqa: E501
         digraph = self.lines.to_digraph()
         if graph:
-            geodata = VGeometricData(
-                nodes_coord=self.vnode_coord.numpy(force=True),
-                branches_curve=[as_int_points(curve.numpy(force=True)) for curve in self.branch_curves],
+            geodata = VGeoData(
+                node_coord=self.vnode_coord.numpy(force=True),
+                branch_curve=[as_int_points(curve.numpy(force=True)) for curve in self.branch_curves],
                 domain=IntRect.from_size(self.img.shape[-2:]),  # type: ignore
             )
             digraph.graph = VGraph(

@@ -1,15 +1,16 @@
-from typing import Callable, Dict, List, Literal, Optional
+from typing import Callable, Dict, List, Literal, Optional, overload
 
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
-from glakit.typing import Bool2DArrayLike
+from glakit.geometry import PointArrayLike, as_points
+from glakit.typing import Bool2DArrayLike, Float1DArrayLike, Int1DArrayLike, as_float_1d, as_int_1d
 
 from fundus_toolkits import FundusData
 
 from ..utils.bezier import BSpline
 from ..utils.math import quantified_roots
-from ..vascular_data_objects import VBranchGeoData, VGeometricData, VGraph
+from ..vascular_data_objects import VBranchGeoData, VGeoData, VGraph
 
 
 def parametrize_branches(vgraph: VGraph, fundus_data: FundusData | None = None) -> pd.DataFrame:
@@ -42,15 +43,15 @@ def parametrize_branches(vgraph: VGraph, fundus_data: FundusData | None = None) 
 
     gdata = vgraph.geometric_data()
     all_curves = gdata.branch_curve()
-    all_calibres = gdata.branch_data(VBranchGeoData.Fields.CALIBRES)
-    all_curvatures = gdata.branch_data(VBranchGeoData.Fields.CURVATURES)
+    all_calibres = gdata.branch_data(VGeoData.Keys.CALIBRES)
+    all_curvatures = gdata.branch_data(VGeoData.Keys.CURVATURES)
 
-    if gdata.has_branch_data(VBranchGeoData.Fields.CURVATURE_ROOTS):
-        all_curv_roots = gdata.branch_data(VBranchGeoData.Fields.CURVATURE_ROOTS)
+    if gdata.has_branch_data(VGeoData.Keys.CURVATURE_ROOTS):
+        all_curv_roots = gdata.branch_data(VGeoData.Keys.CURVATURE_ROOTS)
     else:
         all_curv_roots = None
-    if gdata.has_branch_data(VBranchGeoData.Fields.BSPLINE):
-        all_bsplines = gdata.branch_data(VBranchGeoData.Fields.BSPLINE)
+    if gdata.has_branch_data(VGeoData.Keys.BSPLINE):
+        all_bsplines = gdata.branch_data(VGeoData.Keys.BSPLINE)
     else:
         all_bsplines = None
 
@@ -61,13 +62,8 @@ def parametrize_branches(vgraph: VGraph, fundus_data: FundusData | None = None) 
         # === Get the calibres and curvature data for this branch ===
         calibres = all_calibres[branch.id]
         curvature = all_curvatures[branch.id]
-        if calibres is None or curvature is None:
-            continue
-
-        calibres = calibres.data
-        curvature = curvature.data
         curve = all_curves[branch.id]
-        curv_roots = c.data if all_curv_roots is not None and (c := all_curv_roots[branch.id]) is not None else None
+        curv_roots = all_curv_roots[branch.id] if all_curv_roots is not None else None
 
         # === Compute parameters and biomarkers ===
         mean_calibre = np.mean(calibres)
@@ -92,7 +88,7 @@ def parametrize_branches(vgraph: VGraph, fundus_data: FundusData | None = None) 
 
         if all_bsplines is not None:
             if bspline := all_bsplines[branch.id]:
-                bspline_tortuosities = branch_bspline_tortuosity(bspline.data, as_dict=False)
+                bspline_tortuosities = branch_bspline_tortuosity(bspline, as_dict=False)
             else:
                 bspline_tortuosities = [np.nan] * len(BSPLINE_TORTUOSITY_KEYS)
 
@@ -144,20 +140,34 @@ def parametrize_branches(vgraph: VGraph, fundus_data: FundusData | None = None) 
 TORTUOSITY_KEYS = ["τHart", "τGrisan", "τTrucco", "n_curvatures_roots"]
 
 
+@overload
 def branch_tortuosity(
-    curve: npt.NDArray[np.float64],
-    curvature: npt.NDArray[np.float64],
-    curvature_roots: npt.NDArray[np.int_] | None = None,
-    as_dict=True,
+    curve: PointArrayLike,
+    curvature: Float1DArrayLike,
+    curvature_roots: Int1DArrayLike | None = None,
+    as_dict: Literal[True] = True,
+) -> Dict[str, float]: ...
+@overload
+def branch_tortuosity(
+    curve: PointArrayLike,
+    curvature: Float1DArrayLike,
+    curvature_roots: Int1DArrayLike | None = None,
+    as_dict: Literal[False] = False,
+) -> List[float]: ...
+def branch_tortuosity(
+    curve: PointArrayLike,
+    curvature: Float1DArrayLike,
+    curvature_roots: Int1DArrayLike | None = None,
+    as_dict: bool = True,
 ) -> Dict[str, float] | List[float]:
     """Compute the tortuosity of a branch.
 
     Parameters
     ----------
-    curve : npt.NDArray[np.float64]
+    curve : PointArrayLike
         The skeleton of the branch as a 2D array of shape (n, 2).
 
-    curvature : npt.NDArray[np.float64]
+    curvature : Float1DArrayLike
         The curvature of the branch as a 1D array of shape (n,).
 
     Returns
@@ -165,11 +175,14 @@ def branch_tortuosity(
     Dict[str, float] | List[float]
         A dictionary or list containing the tortuosity biomarkers.
     """
-
+    curvature = as_float_1d(curvature)
     if curvature_roots is None:
         curvature_roots = quantified_roots(curvature, 0.15, percentil_threshold=True)
+    else:
+        curvature_roots = as_int_1d(curvature_roots)
 
     n = len(curvature_roots)
+    curve = as_points(curve)
     Lc = arc(curve)
     Lx = chord(curve)
     Lci = [arc(_) for _ in np.split(curve, curvature_roots) if len(_) > 1]
@@ -190,6 +203,10 @@ def branch_tortuosity(
 BSPLINE_TORTUOSITY_KEYS = ["τHart_bspline", "τGrisan_bspline", "arc_bspline", "n_bspline"]
 
 
+@overload
+def branch_bspline_tortuosity(bspline: BSpline, as_dict: Literal[True] = True) -> Dict[str, float]: ...
+@overload
+def branch_bspline_tortuosity(bspline: BSpline, as_dict: Literal[False] = False) -> List[float]: ...
 def branch_bspline_tortuosity(bspline: BSpline, as_dict=True) -> Dict[str, float] | List[float]:
     """Compute the tortuosity of a branch from its B-spline representation.
 
@@ -233,9 +250,8 @@ def arc(curve: np.ndarray):
 def aggregate_branch_attributes(
     vgraph: VGraph,
     mask: Optional[Bool2DArrayLike | Callable[[npt.NDArray[np.int_]], npt.NDArray[np.bool_]]] = None,
-    attr_name: VBranchGeoData.Key = VBranchGeoData.Fields.CALIBRES,
+    attr_name: VGeoData.Key = VGeoData.Keys.CALIBRES,
     aggregation: Literal["mean", "median"] = "mean",
-    geodata: VGeometricData | int = 0,
 ) -> pd.DataFrame:
     is_in_mask: Optional[Callable[[npt.NDArray[np.int_]], npt.NDArray[np.bool_]]] = None
     if isinstance(mask, np.ndarray):
@@ -259,16 +275,15 @@ def aggregate_branch_attributes(
             curve_mask = None
 
         attr = branch.geodata(attr_name)
-        assert isinstance(attr, VBranchGeoData.CurveData), f"Impossible to aggregate attributes {attr_name}"
-        attr_data = attr.data
+        assert isinstance(attr, VBranchGeoData.SkeletonData), f"Impossible to aggregate attributes {attr_name}"
 
         if curve_mask is not None:
-            attr_data = attr_data[curve_mask]
+            attr = attr[curve_mask]
 
         if aggregation == "mean":
-            agg_attr = np.mean(attr_data, axis=0)
+            agg_attr = np.mean(attr, axis=0)
         else:
-            agg_attr = np.median(attr_data, axis=0)
+            agg_attr = np.median(attr, axis=0)
 
         branch_ids.append(branch.id)
         agg_attributes.append(agg_attr)
@@ -282,7 +297,7 @@ def central_equivalent_calibre(
     av: Literal["artery", "vein"],
     method: Literal["hubbard", "knudtson"] = "knudtson",
 ):
-    calibres = aggregate_branch_attributes(graph, region, attr_name=VBranchGeoData.Fields.CALIBRES, aggregation="mean")
+    calibres = aggregate_branch_attributes(graph, region, attr_name=VGeoData.Keys.CALIBRES, aggregation="mean")
     top_calibres = calibres[calibres.columns[0]].sort_values().head(6).to_numpy()
 
     if method == "hubbard":

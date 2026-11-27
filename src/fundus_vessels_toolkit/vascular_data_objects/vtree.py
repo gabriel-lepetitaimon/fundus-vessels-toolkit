@@ -8,7 +8,7 @@ import itertools
 import re
 import warnings
 from pathlib import Path
-from typing import Any, Generator, Iterable, Literal, Mapping, Optional, Self, Sequence, TypeAlias, overload
+from typing import Any, Generator, Iterable, Literal, Mapping, Self, Sequence, TypeAlias, overload
 
 import numpy as np
 import numpy.typing as npt
@@ -29,11 +29,11 @@ from glakit.typing import (
     as_int_pairs,
 )
 
-from ..utils.data_io import NumpyDict, load_numpy_dict, save_numpy_dict
+from ..utils.data_io import NumpyDict, save_numpy_dict
 from ..utils.lookup_array import add_empty_to_lookup, complete_lookup, invert_complete_lookup, lookup_from_mapping
 from ..utils.numpy import array_is_equal
 from ..utils.tree import find_cycles, has_cycle, tree_distance
-from .vgeometric_data import VBranchGeoDataKey, VGeometricData
+from .vgeodata import VBranchGeoKey, VGeoData
 from .vgraph import (
     BranchIndex,
     BranchIndices,
@@ -320,11 +320,11 @@ class VTreeBranch(VGraphBranch):
 
     # __ GeoAttr Accessor __
     @overload
-    def head_tip_geodata(self, attrs: VBranchGeoDataKey) -> npt.NDArray: ...
+    def head_tip_geodata(self, attrs: VBranchGeoKey) -> npt.NDArray: ...
     @overload
-    def head_tip_geodata(self, attrs: Sequence[VBranchGeoDataKey] | None = None) -> dict[str, npt.NDArray]: ...
+    def head_tip_geodata(self, attrs: Sequence[VBranchGeoKey] | None = None) -> dict[str, npt.NDArray]: ...
     def head_tip_geodata(
-        self, attrs: VBranchGeoDataKey | list[VBranchGeoDataKey] | None = None
+        self, attrs: VBranchGeoKey | Sequence[VBranchGeoKey] | None = None
     ) -> npt.NDArray | dict[str, npt.NDArray]:
         return self.graph.geodata.tip_data(attrs, self._id, first_tip=not self._dir)
 
@@ -337,11 +337,11 @@ class VTreeBranch(VGraphBranch):
         return self.tip_coord(first_tip=not self._dir)
 
     @overload
-    def successors_tip_geodata(self, attrs: VBranchGeoDataKey) -> npt.NDArray: ...
+    def successors_tip_geodata(self, attrs: VBranchGeoKey) -> npt.NDArray: ...
     @overload
-    def successors_tip_geodata(self, attrs: Sequence[VBranchGeoDataKey] | None = None) -> dict[str, npt.NDArray]: ...
+    def successors_tip_geodata(self, attrs: Sequence[VBranchGeoKey] | None = None) -> dict[str, npt.NDArray]: ...
     def successors_tip_geodata(
-        self, attrs: VBranchGeoDataKey | Sequence[VBranchGeoDataKey] | None = None
+        self, attrs: VBranchGeoKey | Sequence[VBranchGeoKey] | None = None
     ) -> npt.NDArray | dict[str, npt.NDArray]:
         succ_id = self.successors_ids
         succ_dirs = self.graph.branch_dirs(succ_id)
@@ -360,7 +360,7 @@ class VTree(VGraph):
         branch_list: IntPairArrayLike,
         branch_tree: Int1DArrayLike,
         branch_dirs: Bool1DArrayLike | None = None,
-        geodata: VGeometricData | None = None,
+        geodata: VGeoData | None = None,
         node_attr: pd.DataFrame | None = None,
         branch_attr: pd.DataFrame | None = None,
         node_count: int | None = None,

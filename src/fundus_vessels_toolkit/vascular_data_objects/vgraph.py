@@ -66,8 +66,7 @@ from ..utils.lookup_array import (
     lookup_from_mapping,
 )
 from ..utils.pandas import DFSetterAccessor
-from .vbranch_geodata import T_VBranchGeoData, VBranchGeoDescriptor
-from .vgeodata import VBranchGeoData, VBranchGeoDataKey, VGeometricData
+from .vgeodata import VBranchGeoDataBase, VBranchGeoKey, VGeoData
 
 
 ########################################################################################################################
@@ -120,10 +119,10 @@ class VGraphNode:
             raise RuntimeError("The node has been removed from the graph.")
         return DFSetterAccessor(self.__graph.node_attr, self._id)
 
-    def coord(self, geodata: VGeometricData | int = 0) -> Point:
+    def coord(self, geodata: VGeoData | int = 0) -> Point:
         if not self.is_valid():
             raise RuntimeError("The node has been removed from the graph.")
-        if not isinstance(geodata, VGeometricData):
+        if not isinstance(geodata, VGeoData):
             geodata = self.graph.geometric_data(geodata)
         return Point(*geodata.node_coord(self._id))
 
@@ -200,11 +199,11 @@ class VGraphNode:
         )
 
     @overload
-    def tips_geodata(self, attrs: VBranchGeoDataKey) -> npt.NDArray: ...
+    def tips_geodata(self, attrs: VBranchGeoKey) -> npt.NDArray: ...
     @overload
-    def tips_geodata(self, attrs: list[VBranchGeoDataKey] | None = None) -> Dict[str, npt.NDArray]: ...
+    def tips_geodata(self, attrs: list[VBranchGeoKey] | None = None) -> Dict[str, npt.NDArray]: ...
     def tips_geodata(
-        self, attrs: VBranchGeoDataKey | list[VBranchGeoDataKey] | None = None
+        self, attrs: VBranchGeoKey | list[VBranchGeoKey] | None = None
     ) -> npt.NDArray | Dict[str, npt.NDArray]:
         if not self.is_valid():
             raise RuntimeError("The node has been removed from the graph.")
@@ -330,7 +329,7 @@ class VGraphBranch:
         assert self.is_valid(), "The branch has been removed from the graph."
         return self.__graph.geodata.branch_bspline(self._id, fill=fill)
 
-    def geodata(self, attr_name: VBranchGeoDescriptor[T_VBranchGeoData]) -> T_VBranchGeoData | None:
+    def geodata[T: VBranchGeoDataBase](self, attr_name: VBranchGeoKey[T]) -> T:
         """Access the geometric data of the branch.
 
         This method is a shortcut to :meth:`VGeometricData.branch_data`.
@@ -388,13 +387,12 @@ class VGraphBranch:
         assert self.is_valid(), "The branch has been removed from the graph."
         geodata = self.__graph.geodata
         curve = geodata.branch_curve(self._id)
-        if curve.size == 0 or (boundaries := geodata.branch_data(VBranchGeoData.Fields.BOUNDARIES, self._id)) is None:
+        if curve.size == 0 or (boundaries := geodata.branch_data(VGeoData.Keys.BOUNDARIES, self._id)) is None:
             return (
                 np.zeros(geodata.domain.to_shape(), dtype=np.bool_)
                 if return_bbox is False
                 else (np.empty((0, 0), dtype=np.bool_), IntRect.empty())
             )
-        boundaries = boundaries.data
         if return_bbox:
             points = IntPointArray.concatenate([boundaries.flatten().reshape((-1, 2)), curve])
             bbox = IntRect.bounding_box(points)
@@ -435,7 +433,7 @@ class VGraph:
     def __init__(
         self,
         branch_list: IntPairArrayLike,
-        geodata: VGeometricData | None = None,
+        geodata: VGeoData | None = None,
         node_attr: pd.DataFrame | None = None,
         branch_attr: pd.DataFrame | None = None,
         node_count: int | None = None,
@@ -497,7 +495,7 @@ class VGraph:
                 geodata = geodata.copy(self)
             else:
                 geodata.parent_graph = self
-        self._geodata: VGeometricData | None = geodata
+        self._geodata: VGeoData | None = geodata
 
         if check_integrity or node_count is None:
             self.check_integrity(
@@ -669,7 +667,7 @@ class VGraph:
             N = int(N)  # type: ignore
         return cls(
             data["branch_list"],  # type: ignore
-            VGeometricData.load(data["geodata"]) if "geodata" in data else None,  # type: ignore
+            VGeoData.load(data["geodata"]) if "geodata" in data else None,  # type: ignore
             pd.DataFrame(data["nodes_attr"]) if "nodes_attr" in data else None,  # type: ignore
             pd.DataFrame(data["branches_attr"]) if "branches_attr" in data else None,  # type: ignore
             node_count=N,
@@ -679,7 +677,7 @@ class VGraph:
     @classmethod
     def empty(cls) -> Self:
         """Create an empty graph."""
-        return cls(np.empty((0, 2), dtype=int), VGeometricData.empty(), node_count=0, check_integrity=False)
+        return cls(np.empty((0, 2), dtype=int), VGeoData.empty(), node_count=0, check_integrity=False)
 
     @classmethod
     def empty_like(cls, other: Self) -> Self:
@@ -694,7 +692,7 @@ class VGraph:
 
         return dict(
             branch_list=np.empty((0, 2), dtype=int),
-            geometric_data=VGeometricData.empty_like(other._geodata, parent_graph=None)
+            geometric_data=VGeoData.empty_like(other._geodata, parent_graph=None)
             if other._geodata is not None
             else None,
             node_attr=node_attr,
@@ -925,7 +923,7 @@ class VGraph:
         """  # noqa: E501
         return self._branch_list  # type: ignore
 
-    def geometric_data(self, id: int | VGeometricData | None = None) -> VGeometricData:
+    def geometric_data(self, id: int | VGeoData | None = None) -> VGeoData:
         """The geometric data associated with the graph.
 
         Parameters
@@ -949,7 +947,7 @@ class VGraph:
         return self._geodata
 
     @property
-    def geodata(self) -> VGeometricData:
+    def geodata(self) -> VGeoData:
         """The geometric data associated with the graph.
 
         Returns
@@ -2888,7 +2886,7 @@ class VGraph:
 
         # === Split the branches in the geometric data ===
         if graph._geodata is not None:
-            graph._geodata._split_branch(branch_id, split_curve_id, split_coord, new_branchIds, new_nodeIds)
+            graph._geodata._split_branch(branch_id, split_curve_id, split_coord)
 
         # === Insert new nodes and branches ... ===
         # 1. ... in the branch list and nodes count
@@ -3874,8 +3872,6 @@ class VGraph:
         from jppype.utils.color import colormap_by_name
         from jppype.utils.geometric import Rect as JPPRect
 
-        from .vgeodata import VBranchGeoData
-
         if bspline is False:
             bspline = None
         elif bspline is not None:
@@ -3911,7 +3907,7 @@ class VGraph:
         if self.branch_count > 0:
             if bspline is not None:
                 if bspline is True:
-                    bspline = VBranchGeoData.Fields.BSPLINE
+                    bspline = VGeoData.Keys.BSPLINE
                 if bsplines_out is None:
                     bsplines = []
                 else:
@@ -3923,7 +3919,7 @@ class VGraph:
 
                     bsplines.extend(bsplines_from_curves(self))
                 else:
-                    bsplines += [_.data if _ is not None else BSpline() for _ in geodata.branch_data(bspline)]
+                    bsplines += geodata.branch_bspline(attr=bspline, fill=False)
                 node_coord = geodata.node_coord()
 
                 bsplines_path = []

@@ -4,7 +4,7 @@ from typing import Dict, Literal, Tuple, overload
 import numpy as np
 import numpy.typing as npt
 from glakit.geometry import PointArray, PointArrayLike, as_points
-from glakit.typing import Float3DArray, IntPairArray
+from glakit.typing import Float1DArrayLike, Float3DArray, Int1DArray, IntPairArray, as_float_1d
 from scipy.special import expit
 
 
@@ -104,8 +104,8 @@ def quantized_higher(x: npt.NDArray[np.float64], threshold: float, medfilt_size:
 
 
 def quantified_roots(
-    x: npt.NDArray[np.float64], threshold: float = 0, percentil_threshold: bool = False, medfilt_size: int = 5
-):
+    x: Float1DArrayLike, threshold: float = 0, percentil_threshold: bool = False, medfilt_size: int = 5
+) -> Int1DArray:
     """Find the roots of a noisy signal.
 
     Below ``-threshold`` the signal values are considered negative, above ``threshold`` they are considered positive, in between they are considered zero.
@@ -133,8 +133,9 @@ def quantified_roots(
     """  # noqa: E501
     from scipy.signal import medfilt
 
+    x = as_float_1d(x)
     if len(x) <= 1:
-        return np.array([])
+        return np.array([], dtype=int)
 
     if percentil_threshold:
         threshold = np.percentile(np.abs(x), threshold * 100)
@@ -152,6 +153,8 @@ def quantified_roots(
             roots.append((i1 + i0) // 2)
         elif i1 < len(x_quant) and x_quant[i1] != 0:
             roots.append(i1 - 1)
+
+    return np.array(roots, dtype=int)
 
     # LEGACY
     # root_intervals = []

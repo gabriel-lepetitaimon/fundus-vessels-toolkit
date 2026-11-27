@@ -9,8 +9,7 @@ from fundus_toolkits import FundusData
 from ..utils.bezier import BSpline
 from ..utils.graph.measures import curve_tangent, extract_branch_geometry
 from ..utils.math import intercept_segment
-from ..vascular_data_objects import VBranchGeoData, VGraph
-from ..vascular_data_objects.vtree import VTree
+from ..vascular_data_objects import VGeoData, VGraph, VTree
 
 
 def populate_geometry(
@@ -111,12 +110,12 @@ def populate_geometry(
             bsplines[i] = None
 
     geo_data.set_branch_curve(curves, branch_id=valid_curves_id)
-    geo_data.set_branch_data(VBranchGeoData.Fields.TANGENTS, tangents, branch_id=valid_curves_id)
+    geo_data.set_branch_data(VGeoData.Keys.TANGENTS, tangents, branch_id=valid_curves_id)
     geo_data.set_branch_bspline(bsplines, branch_id=valid_curves_id)
-    geo_data.set_branch_data(VBranchGeoData.Fields.CALIBRES, calibres, branch_id=valid_curves_id)
-    geo_data.set_branch_data(VBranchGeoData.Fields.BOUNDARIES, boundaries, branch_id=valid_curves_id)
-    geo_data.set_branch_data(VBranchGeoData.Fields.CURVATURES, curvatures, branch_id=valid_curves_id)
-    geo_data.set_branch_data(VBranchGeoData.Fields.CURVATURE_ROOTS, curv_roots, branch_id=valid_curves_id)
+    geo_data.set_branch_data(VGeoData.Keys.CALIBRES, calibres, branch_id=valid_curves_id)
+    geo_data.set_branch_data(VGeoData.Keys.BOUNDARIES, boundaries, branch_id=valid_curves_id)
+    geo_data.set_branch_data(VGeoData.Keys.CURVATURES, curvatures, branch_id=valid_curves_id)
+    geo_data.set_branch_data(VGeoData.Keys.CURVATURE_ROOTS, curv_roots, branch_id=valid_curves_id)
 
     if split_on_gaps > 0:
         for i, curve, split in zip(valid_curves_id, curves, curve_splits, strict=True):
@@ -153,7 +152,7 @@ def populate_tangent(vgraph: VGraph, *, std: int = 3, tips: bool = True, inplace
     geo_data = vgraph.geometric_data()
     curves = geo_data.branch_curve()
     tangents = [curve_tangent(curve, std=std) if len(curve) > 1 else np.empty((0, 2)) for curve in curves]
-    geo_data.set_branch_data(VBranchGeoData.Fields.TANGENTS, tangents)
+    geo_data.set_branch_data(VGeoData.Keys.TANGENTS, tangents)
     if tips:
         tips_tangents = []
         for i, t in enumerate(tangents):
@@ -164,7 +163,7 @@ def populate_tangent(vgraph: VGraph, *, std: int = 3, tips: bool = True, inplace
                 dist = np.linalg.norm(u21 := n2 - n1)
                 u21 = u21 / (dist + 1e-6)
                 tips_tangents.append(np.array([-u21, u21], dtype=float))
-        geo_data.set_branch_data(VBranchGeoData.Fields.TIPS_TANGENT, tips_tangents, no_check=True)
+        geo_data.set_branch_data(VGeoData.Keys.TIPS_TANGENT, tips_tangents, no_check=True)
     return vgraph
 
 
@@ -228,13 +227,13 @@ def bsplines_from_curves(vgraph: VGraph, bspline_target_error: float = 2) -> lis
     bsplines: list[BSpline] = []
     for b, curve in enumerate(curves):
         if curve is not None and len(curve) >= 3:
-            TAN_DATA, ROOTS_DATA = VBranchGeoData.Fields.TANGENTS, VBranchGeoData.Fields.CURVATURE_ROOTS
+            TAN_DATA, ROOTS_DATA = VGeoData.Keys.TANGENTS, VGeoData.Keys.CURVATURE_ROOTS
             tangents = geo_data.branch_data(TAN_DATA, branch_id=b) if geo_data.has_branch_data(TAN_DATA) else None
             roots = geo_data.branch_data(ROOTS_DATA, branch_id=b) if geo_data.has_branch_data(ROOTS_DATA) else None
             bspline, _ = BSpline.fit(
                 curve,
-                tangents=None if tangents is None else tangents.data,
-                curvature_roots=None if roots is None else roots.data,
+                tangents=tangents,
+                curvature_roots=roots,
                 max_error=bspline_target_error,
             )
             bsplines.append(bspline)
@@ -309,23 +308,22 @@ def derive_tips_geometry_from_curve_geometry(
 
     # === Calibre ===
     if calibre == "auto":
-        calibre = gdata.has_branch_data(VBranchGeoData.Fields.CALIBRES)
+        calibre = gdata.has_branch_data(VGeoData.Keys.CALIBRES)
     if calibre:
         if isinstance(calibre, bool):
             calibre = 10
 
         tips_calibre = []
         # Fetch the branch calibres
-        branches_calibres = gdata.branch_data(VBranchGeoData.Fields.CALIBRES)
+        branches_calibres = gdata.branch_data(VGeoData.Keys.CALIBRES)
         # Compute the mean of the branch calibre at the tips
-        for branch_calibres in branches_calibres:
-            if branch_calibres:
-                d = branch_calibres.data
-                tips_calibre.append(np.array([d[:calibre].mean(), d[-calibre:].mean()]))
+        for b_calibres in branches_calibres:
+            if b_calibres:
+                tips_calibre.append(np.array([b_calibres[:calibre].mean(), b_calibres[-calibre:].mean()]))
             else:
                 tips_calibre.append(None)
         # Store the tips calibre back as TERMINATION_CALIBRE
-        gdata.set_branch_data(VBranchGeoData.Fields.TIPS_CALIBRE, tips_calibre, no_check=True)
+        gdata.set_branch_data(VGeoData.Keys.TIPS_CALIBRE, tips_calibre, no_check=True)
 
     if tangent_from_nodes is True:
         tangent_from_nodes = 30
@@ -334,20 +332,20 @@ def derive_tips_geometry_from_curve_geometry(
 
     # === Tangents ===
     if tangent == "auto":
-        if gdata.has_branch_data(VBranchGeoData.Fields.BSPLINE):
+        if gdata.has_branch_data(VGeoData.Keys.BSPLINE):
             tangent = "bspline"
-        elif gdata.has_branch_data(VBranchGeoData.Fields.TANGENTS):
+        elif gdata.has_branch_data(VGeoData.Keys.TANGENTS):
             tangent = True
         else:
             tangent = False
 
-    if tangent and (override or not gdata.has_branch_data(VBranchGeoData.Fields.TIPS_TANGENT)):
+    if tangent and (override or not gdata.has_branch_data(VGeoData.Keys.TIPS_TANGENT)):
         tips_tangents = []
         nodes_coord = gdata.node_coord()
         branch_list = vgraph.branch_list  # TODO: transpose to graph_index=False
 
         if tangent == "bspline":
-            branches_bsplines = gdata.branch_bspline(attr=VBranchGeoData.Fields.BSPLINE)
+            branches_bsplines = gdata.branch_bspline(attr=VGeoData.Keys.BSPLINE)
             for i, branch_bspline in enumerate(branches_bsplines):
                 if branch_bspline:
                     tips_tangents.append(np.array(branch_bspline.tips_tangents(normalize=True), dtype=float))
@@ -365,11 +363,10 @@ def derive_tips_geometry_from_curve_geometry(
         else:
             if tangent is True:
                 tangent = 10
-            branches_tangents = gdata.branch_data(VBranchGeoData.Fields.TANGENTS)
-            for i, branch_tangent in enumerate(branches_tangents):
-                if branch_tangent:
-                    d = branch_tangent.data
-                    tips_tangents.append(np.stack([d[:tangent].mean(axis=0), -d[-tangent:].mean(axis=0)]))
+            branches_tangents = gdata.branch_data(VGeoData.Keys.TANGENTS)
+            for i, b_tangent in enumerate(branches_tangents):
+                if b_tangent:
+                    tips_tangents.append(np.stack([b_tangent[:tangent].mean(), -b_tangent[-tangent:].mean()]))
                 elif (
                     tangent_from_nodes
                     and (dist := np.linalg.norm(u21 := np.subtract(*nodes_coord[branch_list[i]]))) < tangent_from_nodes
@@ -378,27 +375,27 @@ def derive_tips_geometry_from_curve_geometry(
                     tips_tangents.append(np.array([-u21, u21], dtype=float))
                 else:
                     tips_tangents.append(None)
-        gdata.set_branch_data(VBranchGeoData.Fields.TIPS_TANGENT, tips_tangents, no_check=True)
+        gdata.set_branch_data(VGeoData.Keys.TIPS_TANGENT, tips_tangents, no_check=True)
 
     # === Boundaries ===
-    if boundaries == "auto" and gdata.has_branch_data(VBranchGeoData.Fields.BOUNDARIES):
+    if boundaries == "auto" and gdata.has_branch_data(VGeoData.Keys.BOUNDARIES):
         boundaries = True
     if boundaries:
         tips_bounds = []
-        branches_bounds = gdata.branch_data(VBranchGeoData.Fields.BOUNDARIES)
+        branches_bounds = gdata.branch_data(VGeoData.Keys.BOUNDARIES)
         for branch_bounds in branches_bounds:
             if branch_bounds:
                 d = branch_bounds.data
                 tips_bounds.append(np.array([d[0], d[-1]]))
             else:
                 tips_bounds.append(None)
-        gdata.set_branch_data(VBranchGeoData.Fields.TIPS_BOUNDARIES, tips_bounds, no_check=True)
+        gdata.set_branch_data(VGeoData.Keys.TIPS_BOUNDARIES, tips_bounds, no_check=True)
 
     return vgraph
 
 
 def center_junction_nodes(
-    graph: VGraph, *, tangent_tips: VBranchGeoData.Key = VBranchGeoData.Fields.TIPS_TANGENT, inplace: bool = False
+    graph: VGraph, *, tangent_tips: VGeoData.Key = VGeoData.Keys.TIPS_TANGENT, inplace: bool = False
 ) -> VGraph:
     """Place the nodes at the center of the branches bifurcations.
 
@@ -409,7 +406,7 @@ def center_junction_nodes(
     graph : VGraph
         The graph to center the nodes of.
 
-    tangent_tips : VBranchGeoData.Fields.TIPS_TANGENT
+    tangent_tips : VGeoData.Keys.TIPS_TANGENT
         The field containing the tangent of the tips of the branches.
 
     inplace : bool, optional

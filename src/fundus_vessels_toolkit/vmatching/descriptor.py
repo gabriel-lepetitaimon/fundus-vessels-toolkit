@@ -16,7 +16,7 @@ from glakit.typing import (
 from fundus_toolkits import AVLabel
 
 from ..utils.bezier import BezierCubic, BSpline
-from ..vascular_data_objects import VBranchGeoData, VGraph, VTree
+from ..vascular_data_objects import VGeoData, VGraph, VTree
 
 
 class NodeFeaturesCallback(Protocol):
@@ -93,8 +93,8 @@ def junction_adjacent_branches_descriptor(
     junctions_id: np.ndarray | None = None,  # noqa: F821
     *,
     geometric_data_id: int = 0,
-    bspline_name=VBranchGeoData.Fields.BSPLINE,
-    calibre_name=VBranchGeoData.Fields.CALIBRES,
+    bspline_name=VGeoData.Keys.BSPLINE,
+    calibre_name=VGeoData.Keys.CALIBRES,
 ) -> JunctionAdjacentBranchDescriptor:
     """
     Computes the descriptor of all junctions in a graph.

@@ -2,10 +2,10 @@ from __future__ import annotations
 
 import itertools
 import warnings
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from copy import copy
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Iterable, Literal, Type, overload
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, Type, overload
 from weakref import ref
 
 import numpy as np
@@ -34,14 +34,15 @@ from glakit.typing import (
     Int1DArrayLikeStrict,
     Int2DArray,
     IntPairArray,
+    as_bool_1d,
     as_float_1d,
     as_int_1d,
 )
 
 from fundus_toolkits import FundusData
-from fundus_toolkits.transform import IdentityTransform, Transform, Translation
+from fundus_toolkits.transform import AffineTransform, IdentityTransform, Transform, Translation
 
-from ..utils.bezier import BSpline, BSplineLike
+from ..utils.bezier import BSplineLike
 from ..utils.cluster import remove_consecutive_duplicates
 from ..utils.cpp_optimized import discontiguous_index
 from ..utils.data_io import NumpyDict, load_numpy_dict, save_numpy_dict
@@ -52,16 +53,19 @@ from ..utils.numpy import array_is_equal, array_list_is_equal, readonly
 from ..utils.rasterization import rasterize_line
 from .vbranch_geodata import (
     BranchGeoDataEditContext,
+    VBranchBoundaries,
     VBranchBSpline,
-    VBranchGeoData,
+    VBranchCalibre,
+    VBranchCurvature,
+    VBranchCurvatureRoots,
     VBranchGeoDataBase,
-    VBranchGeoDataKey,
     VBranchGeoDataLike,
-    VBranchGeoDescriptor,
-    VBranchGeoDict,
-    VBranchGeoDictUncurated,
-    VBranchTipsData,
-    VBranchTipsTangents,
+    VBranchSkeletonData,
+    VBranchTangent,
+    VBranchTipBoundaries,
+    VBranchTipCalibre,
+    VBranchTipData,
+    VBranchTipTangent,
 )
 
 if TYPE_CHECKING:
@@ -71,181 +75,213 @@ EMPTY_CURVE = readonly(IntPointArray.empty())
 INTEGRITY_CHECK: Literal[False, "raise", "warn"] = False
 
 
-class VGeometricData:
-    """``VGeometricData`` is a class that stores the geometric data of a vascular graph."""
+class VBranchGeoKey[T: VBranchGeoDataBase](str):
+    """Typed string key associating an attribute name to its VBranchGeoDataBase subclass."""
+
+    data_type: type[T]
+
+    def __new__(cls, name: str, data_type: type[T]) -> Self:
+        obj = super().__new__(cls, name)
+        obj.data_type = data_type
+        VGeoData._register_key(obj)
+        return obj
+
+    def __repr__(self) -> str:
+        return f"VBranchGeoKey({str(self)!r}, {self.data_type.__name__})"
+
+
+class VBranchTipGeoKey[T: VBranchTipData, SkelT: VBranchSkeletonData](VBranchGeoKey[T]):
+    """Typed key for branch tip attributes with optional inference from a skeleton key."""
+
+    skeleton_key: VBranchGeoKey[SkelT] | None
+
+    def __new__(
+        cls,
+        name: str,
+        data_type: type[T],
+        skeleton_key: VBranchGeoKey[SkelT] | None = None,
+    ) -> Self:
+        assert issubclass(data_type, VBranchTipData), (
+            f"The provided data_type must be a subclass of VBranchTipData, got {data_type.__name__}"
+        )
+        obj = super().__new__(cls, name, data_type)
+        obj.skeleton_key = skeleton_key
+        return obj
+
+    def __repr__(self) -> str:
+        return f"VBranchTipGeoKey({str(self)!r}, {self.data_type.__name__}, skeleton_key={self.skeleton_key!r})"
+
+
+class Keys:
+    TANGENTS = VBranchGeoKey("TANGENTS", VBranchTangent)
+    CALIBRES = VBranchGeoKey("CALIBRES", VBranchCalibre)
+    BOUNDARIES = VBranchGeoKey("BOUNDARIES", VBranchBoundaries)
+    CURVATURES = VBranchGeoKey("CURVATURES", VBranchCurvature)
+    CURVATURE_ROOTS = VBranchGeoKey("CURVATURE_ROOTS", VBranchCurvatureRoots)
+    BSPLINE = VBranchGeoKey("BSPLINE", VBranchBSpline)
+
+    TIPS_TANGENT = VBranchTipGeoKey("TIPS_TANGENT", VBranchTipTangent, skeleton_key=TANGENTS)
+    TIPS_CALIBRE = VBranchTipGeoKey("TIPS_CALIBRE", VBranchTipCalibre, skeleton_key=CALIBRES)
+    TIPS_BOUNDARIES = VBranchTipGeoKey("TIPS_BOUNDARIES", VBranchTipBoundaries, skeleton_key=BOUNDARIES)
+
+
+type VBranchGeoDict = dict[VBranchGeoKey[Any], list[VBranchGeoDataBase]]
+type VBranchGeoDictUncurated = Mapping[VBranchGeoKey[Any] | str, Sequence[Any]]
+
+
+class VGeoData:
+    """``VGeometricData`` stores the geometric data of a vascular graph."""
+
+    _KEYS: ClassVar[dict[str, VBranchGeoKey[Any]]] = {}
+
+    @classmethod
+    def _register_key[T: VBranchGeoDataBase](cls, key: VBranchGeoKey[T]) -> VBranchGeoKey[T]:
+        cls._KEYS[str(key)] = key
+        return key
+
+    @classmethod
+    def resolve_key[T: VBranchGeoDataBase](cls, key: VBranchGeoKey[T] | str) -> VBranchGeoKey[T]:
+        if isinstance(key, VBranchGeoKey):
+            if str(key) not in cls._KEYS:
+                cls._register_key(key)
+            return key
+        if isinstance(key, str) and key in cls._KEYS:
+            return cls._KEYS[key]
+        raise KeyError(f"Unknown VBranchGeoKey '{key}'. Register it first via VGeometricData.register_key().")
 
     _node_coord: PointArray
     _branch_curve: list[IntPointArray]
+    _branch_attr: VBranchGeoDict
     _domain: IntRect
+    _parent_graph: ref[VGraph] | None
+    _fundus_data: FundusData | None
 
     def __init__(
         self,
-        nodes_coord: PointArrayLike,
-        branches_curve: list[IntPointArray],
+        node_coord: PointArrayLike,
+        branch_curve: list[IntPointArray | None],
         domain: IntRectLike,
-        branches_attr: VBranchGeoDictUncurated | None = None,
+        branch_attr: VBranchGeoDictUncurated | None = None,
         parent_graph: VGraph | None = None,
         fundus_data: FundusData | None = None,
     ):
-        """Create a VGeometricData object.
-
-        Parameters
-        ----------
-        image_shape : Point
-            The shape (height, width) in pixel of the image from which was extracted the geometric data.
-
-        node_coord : IntPointArray of shape (n_nodes, 2)
-            The coordinates (y, x) of the nodes in the graph.
-
-        branch_curves_yx : list[IntPointArray]
-            The coordinates of the pixels that compose the branches of the graph. The list is of length n_branches and all of its elements are 2D array with shape (n_points, 2) storing the (y, x) coordinates of the pixels. The number of points of each branch can be different.
-
-        branch_curves_attr : BranchesCurvesAttributes | None, optional
-            The attributes of the branches, by default None. The keys are the attribute names and the values are a dictionary where the keys are the branch ids and the values are the attribute values.
-
-        Raises
-        ------
-        ValueError
-            If the length of the curves attributes is not the same as the length of the branch curve.
-        """  # noqa: E501
-        # Define domain
-        self._parent_graph: ref[VGraph] | None = None
-        self.parent_graph = parent_graph
-        self.fundus_data = fundus_data.to_immutable() if fundus_data is not None else None
+        self._node_coord = as_points(node_coord)
+        self._branch_curve = [readonly(as_int_points(c)) if c is not None else EMPTY_CURVE for c in branch_curve]
         self._domain = as_int_rect(domain, positive_size=True)
 
-        # Check and define nodes coordinates and index
-        self._node_coord = as_points(nodes_coord)
+        self._branch_attr: VBranchGeoDict = {}
+        if branch_attr is not None:
+            for raw_key, items in branch_attr.items():
+                self.set_branch_data(raw_key, items)
 
-        # Check and define branches curves and index
-        if not all(isinstance(c, np.ndarray) and c.ndim == 2 and c.shape[1] == 2 for c in branches_curve):
-            raise ValueError("The branch curves should be a list of 2D arrays with shape (n_points, 2).")
-        self._branch_curve = [readonly(as_int_points(c)) if c is not None else EMPTY_CURVE for c in branches_curve]
-
-        # Check and define branches curves attributes
-        self._branch_data_dict: VBranchGeoDict = {}
-        self._branches_attrs_descriptors: dict[str, VBranchGeoDescriptor] = {}
-
-        if branches_attr is not None:
-            self._branch_data_dict, self._branches_attrs_descriptors = VBranchGeoData.parse_geo_dict(
-                branches_attr, self
-            )
+        self.parent_graph = parent_graph
+        self.fundus_data = fundus_data.to_immutable() if fundus_data is not None else None
 
         if INTEGRITY_CHECK:
             self.check_integrity()
 
     def save(self, filename: str | Path | None = None) -> NumpyDict:
-        """Save the geometric data to a numpy dictionary.
-
-        The geometric data is saved as a dictionary with the following keys:
-        - ``nodes_coord``: The coordinates of the nodes.
-        - ``nodes_id``: The ids of the nodes.
-        - ``branches_curve``: The coordinates of the pixels that compose the branches.
-        - ``branches_id``: The ids of the branches.
-        - ``domain``: The domain of the geometric data: (height, width, top, left).
-        - ``branches_attr``: The attributes of the branches.
-
-
-        Parameters
-        ----------
-        filename : str | Path | None, optional
-            The path to the file where to save the data. If None, the data is not saved to a file.
-
-        Returns
-        -------
-        NumpyDict
-            The geometric data as a dictionary of numpy arrays.
-        """
-        data: NumpyDict = dict(
-            nodes_coord=self._node_coord,
-            branches_curve={f"{i:04d}": c for i, c in enumerate(self._branch_curve)},
-            domain=self._domain.ndarray,
-            branches_attr=VBranchGeoData.save(self._branch_data_dict),
-        )  # type: ignore
-
+        out: NumpyDict = {
+            "node_coord": np.asarray(self._node_coord),
+            "domain": np.asarray(self._domain),
+            "branch_count": np.array(self.branch_count, dtype=np.int64),
+            "branch_curves": {f"{i:04d}": c for i, c in enumerate(self._branch_curve)},
+            "branch_attrs": {
+                str(key): {f"{b_id:04d}": item.to_numpy() for b_id, item in enumerate(values) if not item.is_empty()}
+                for key, values in self._branch_attr.items()
+            },
+        }
         if filename is not None:
-            save_numpy_dict(data, filename)
-        return data
+            save_numpy_dict(out, filename)
+        return out
 
     @classmethod
-    def load(cls, filename: str | Path | NumpyDict, parent_graph=None, fundus_data=None) -> VGeometricData:
+    def load(
+        cls,
+        filename: str | Path | NumpyDict,
+        parent_graph: VGraph | None = None,
+        fundus_data: FundusData | None = None,
+    ) -> VGeoData:
         """Load the geometric data from a numpy dictionary.
+
         Parameters
         ----------
         filename : str | Path | NumpyDict
             The path to the file where to save the data or a dictionary generated by :meth:`save`.
 
+        parent_graph : VGraph | None
+            The parent graph to associate with the loaded data.
+        fundus_data : FundusData | None
+            The fundus data to associate with the loaded data.
+
         Returns
         -------
-        VGeometricData
+        VGeoData
             The geometric data object.
         """
-        if isinstance(filename, (str, Path)):
-            data = load_numpy_dict(filename)
-        else:
-            data = filename
+        data = load_numpy_dict(filename)
 
-        assert isinstance(data, dict), "The provided input is not a valid numpy dictionary."
-
+        B = range(int(data["branch_count"]))  # type: ignore
         return cls(
-            nodes_coord=data["nodes_coord"],  # type: ignore
-            branches_curve=data["branches_curve"],  # type: ignore
+            node_coord=data["node_coord"],  # type: ignore
             domain=data["domain"],  # type: ignore
-            branches_attr=VBranchGeoData.load(data["branches_attr"]),  # type: ignore
+            branch_curve=[data["branch_curves"].get(f"{b:04d}") for b in B],  # type: ignore
+            branch_attr={  # type: ignore
+                key: [attr.get(f"{b:04d}") for b in B]  # type: ignore
+                for key, attr in data.get("branch_attrs", {})
+            },
             parent_graph=parent_graph,
             fundus_data=fundus_data,
         )
+
+    @classmethod
+    def load_legacy(
+        cls,
+        filename: str | Path | NumpyDict,
+        parent_graph: VGraph | None = None,
+        fundus_data: FundusData | None = None,
+    ) -> VGeoData: ...
 
     def __eq__(self, other: Any) -> bool:
         if self is other:
             return True
         if (
-            not isinstance(other, VGeometricData)
+            not isinstance(other, VGeoData)
             or len(self._branch_curve) != len(other._branch_curve)
             or self._domain != other._domain
             or not array_is_equal(self._node_coord, other._node_coord)
             or not array_list_is_equal(self._branch_curve, other._branch_curve)
         ):
             return False
-
-        if set(self._branch_data_dict.keys()) != set(other._branch_data_dict.keys()):
+        if set(self._branch_attr.keys()) != set(other._branch_attr.keys()):
             return False
-        for key in self._branch_data_dict.keys():
-            data1 = self._branch_data_dict[key]
-            data2 = other._branch_data_dict[key]
-            if not data1 == data2:
-                return False
-        return True
+        return all(self._branch_attr[k] == other._branch_attr[k] for k in self._branch_attr)
 
     @classmethod
-    def empty(cls, parent_graph: VGraph | None = None) -> VGeometricData:
+    def empty(cls, parent_graph: VGraph | None = None) -> VGeoData:
         """Create an empty geometric data object."""
         return cls(
-            nodes_coord=np.empty((0, 2), dtype=np.float32),
-            branches_curve=[],
+            node_coord=np.empty((0, 2), dtype=np.float32),
+            branch_curve=[],
             domain=IntRect.EMPTY(),
             parent_graph=parent_graph,
         )
 
     @classmethod
-    def empty_like(
-        cls, other: VGeometricData, parent_graph: VGraph | Literal["other"] | None = "other"
-    ) -> VGeometricData:
+    def empty_like(cls, other: VGeoData, parent_graph: VGraph | Literal["other"] | None = "other") -> VGeoData:
         """Create an empty geometric data object with the same domain and nodes as another geometric data object."""
         return cls(
-            nodes_coord=np.empty((0, 2), dtype=np.float32),
-            branches_curve=[],
+            node_coord=np.empty((0, 2), dtype=np.float32),
+            branch_curve=[],
             domain=other.domain,
             parent_graph=other.parent_graph if parent_graph == "other" else parent_graph,
         )
 
-    def copy(self, parent_graph: VGraph | Literal["same"] | None = "same") -> VGeometricData:
-        """Return a copy of the object."""
+    def copy(self, parent_graph: VGraph | Literal["same"] | None = "same") -> VGeoData:
+        """Return a shallow copy of the object."""
         other = copy(self)
-        other._node_coord = self._node_coord.copy()
         other._branch_curve = copy(self._branch_curve)
-        other._branch_data_dict = {k: copy(v) for k, v in self._branch_data_dict.items()}
-        other._branches_attrs_descriptors = {k: copy(v) for k, v in self._branches_attrs_descriptors.items()}
+        other._branch_attr = copy(self._branch_attr)
         if parent_graph == "same":
             other._parent_graph = None
             if self._parent_graph is not None and (parent_graph := self._parent_graph()) is not None:
@@ -272,7 +308,7 @@ class VGeometricData:
     ####################################################################################################################
     @property
     def parent_graph(self) -> VGraph:
-        """Return the parent graph of the geometric data."""
+        """Return the parent graph of this geometric data."""
         if self._parent_graph is None:
             raise AttributeError("The parent graph of this geometric data is not set.")
         return self._parent_graph()  # type: ignore
@@ -280,9 +316,12 @@ class VGeometricData:
     @parent_graph.setter
     def parent_graph(self, graph: VGraph | None) -> None:
         """Set the parent graph of the geometric data."""
-        if getattr(self, "_parent_graph", None) is not None:
-            raise AttributeError("The parent graph of this geometric data is already set.")
-        self._parent_graph = ref(graph) if graph is not None else None
+        if graph is None:
+            self._parent_graph = None
+        else:
+            if getattr(self, "_parent_graph", None) is not None:
+                raise AttributeError("The parent graph of this geometric data is already set.")
+            self._parent_graph = ref(graph)
 
     @property
     def domain(self) -> IntRect:
@@ -333,7 +372,7 @@ class VGeometricData:
     def has_branch_curve(self, ids: int) -> bool: ...
     @overload
     def has_branch_curve(self, ids: Int1DArrayLikeStrict | None = None) -> Bool1DArray: ...
-    def has_branch_curve(self, ids: Int1DArrayLike | None = None, *, graph_index=True) -> bool | Bool1DArray:
+    def has_branch_curve(self, ids: Int1DArrayLike | None = None) -> bool | Bool1DArray:
         """Return whether the branches have a curve defined.
 
         Parameters
@@ -347,17 +386,14 @@ class VGeometricData:
             - If ``ids`` is a scalar: a boolean indicating whether the requested branch has a curve defined.
             - If ``ids`` is an iterable of int: a 1D array of booleans indicating whether the requested branches have a curve defined.
         """  # noqa: E501
-
         if ids is None:
             return np.array([len(c) > 0 for c in self._branch_curve], dtype=bool)
-
         is_single = np.isscalar(ids)
         ids = as_int_1d(ids)
         if is_single:
-            c = self._branch_curve[ids[0]]
-            return len(c) > 0
+            return len(self._branch_curve[ids[0]]) > 0
         else:
-            return np.array([len(c) > 0 for c in self._branch_curve[ids]], dtype=bool)
+            return np.array([len(self._branch_curve[i]) > 0 for i in ids], dtype=bool)
 
     @overload
     def branch_curve(self, ids: int, *, fill_with_nodes=False, min_length=1) -> IntPointArray: ...
@@ -368,28 +404,25 @@ class VGeometricData:
     def branch_curve(
         self, ids: Int1DArrayLike | None = None, *, fill_with_nodes=False, min_length=1
     ) -> IntPointArray | list[IntPointArray]:
-        """Return the coordinates of the pixels that compose the branches of the graph.
+        """Return the curves of the branches in the graph.
 
         Parameters
         ----------
         ids : Int1DArrayLike | None, optional
-            The id of the branch(es) whose curve is requested. If None (by default), the function returns the curves of all branches.
-
+            The id of the branch(es). If None (by default), the function returns the curves of all branches.
         fill_with_nodes : bool, optional
-            If True, the curve is filled with the coordinates of the nodes of the branch if the curve is not available. By default False.
-
+            If True, the function will fill the curve with the nodes of the branch if the curve is too short.
         min_length : int, optional
-            The minimum length of the curve to be considered as valid. If the curve is shorter than this length, it is considered as not available and the function returns an empty array or the nodes coordinates if ``fill_with_nodes`` is True.
+            The minimum length of the curve. If the curve is shorter than this, it will be filled with the nodes of the branch.
 
         Returns
         -------
         IntPointArray | list[IntPointArray]
-
-            - If ``ids`` is a scalar: a 2D array of shape (n_points, 2) containing the coordinates of the pixels defining the skeleton of the requested branch.
-            - If ``ids`` is an iterable of int: a list of such arrays.
+            - If ``ids`` is a scalar: an array of points representing the curve of the requested branch.
+            - If ``ids`` is an iterable of int: a list of arrays of points representing the curves of the requested branches.
         """  # noqa: E501
 
-        def from_node(b_id) -> IntPointArray:
+        def from_node(b_id: int) -> IntPointArray:
             nodes = self.parent_graph.branch_list[b_id]
             return rasterize_line(*self.node_coord(nodes).round())
 
@@ -402,32 +435,93 @@ class VGeometricData:
 
         curves = [as_int_points(self._branch_curve[i]) for i in ids]
         if fill_with_nodes:
-            curves = [from_node(i) if len(c) < min_length else c for i, c in zip(ids, curves, strict=True)]
+            curves = [from_node(int(i)) if len(c) < min_length else c for i, c in zip(ids, curves, strict=True)]
         return curves[0] if is_single else curves
+
+    @overload
+    def set_branch_curve(self, curve: IntPointArrayLike | None, branch_id: int) -> None: ...
+    @overload
+    def set_branch_curve(
+        self, curve: list[IntPointArrayLike | None], branch_id: Int1DArrayLikeStrict | None = None
+    ) -> None: ...
+    def set_branch_curve(
+        self, curve: None | IntPointArrayLike | list[IntPointArrayLike | None], branch_id: Int1DArrayLike | None = None
+    ) -> None:
+        """Set a geometric attribute of one or more branch.
+
+        Parameters
+        ----------
+        curve : None | IntPointArrayLike | list[IntPointArrayLike]
+            The coordinates of the pixels that compose the branches. If None, the branch curve is set to an empty array.
+        branch_id : Int1DArrayLike | None, optional
+            The id of the branch(es), by default None
+        """  # noqa: E501
+        if branch_id is not None and np.isscalar(branch_id):
+            curve = [as_int_points(curve) if curve is not None else EMPTY_CURVE]
+        branch_id = as_int_1d(branch_id) if branch_id is not None else np.arange(self.branch_count)
+        assert isinstance(curve, list) and len(branch_id) == len(curve)
+        for i, c in zip(branch_id, curve, strict=True):
+            self._branch_curve[i] = EMPTY_CURVE if c is None else readonly(as_int_points(c))
+
+    ####################################################################################################################
+    #  === COMPUTABLE GEOMETRIC PROPERTIES ===
+    ####################################################################################################################
+    @overload
+    def branch_arc_length(self, branch_id: int, fast_approximation=True) -> float: ...
+    @overload
+    def branch_arc_length(
+        self, branch_id: Int1DArrayLikeStrict | None = None, fast_approximation=True
+    ) -> Float1DArray: ...
+    def branch_arc_length(
+        self, branch_id: Int1DArrayLike | None = None, fast_approximation=True
+    ) -> float | Float1DArray:
+        if branch_id is None:
+            is_single, branch_id = False, np.arange(self.branch_count)
+        else:
+            is_single, branch_id = np.isscalar(branch_id), as_int_1d(branch_id)
+
+        arc = []
+        for curve in self.branch_curve(branch_id):
+            if curve is None or len(curve) == 0:
+                arc.append(0.0)
+            elif fast_approximation:
+                arc.append(float(len(curve)))
+            else:
+                arc.append(float(np.sum(np.linalg.norm(np.diff(curve, axis=0), axis=1))))
+        return float(arc[0]) if is_single else as_float_1d(arc)
+
+    @overload
+    def branch_chord_length(self, branch_id: int) -> float: ...
+    @overload
+    def branch_chord_length(self, branch_id: Int1DArrayLikeStrict | None = None) -> Float1DArray: ...
+    def branch_chord_length(self, branch_id: Int1DArrayLike | None = None) -> float | Float1DArray:
+        if branch_id is None:
+            is_single, branch_id = False, np.arange(self.branch_count)
+        else:
+            is_single, branch_id = np.isscalar(branch_id), as_int_1d(branch_id)
+
+        chord = [0.0 if (c is None or len(c) == 0) else float((c[-1] - c).norm) for c in self.branch_curve(branch_id)]
+        return float(chord[0]) if is_single else as_float_1d(chord)
 
     @overload
     def branch_midpoint(self, ids: int, pos: float = 0.5) -> IntPoint: ...
     @overload
     def branch_midpoint(self, ids: Int1DArrayLikeStrict | None = None, pos: float = 0.5) -> IntPointArray: ...
     def branch_midpoint(self, ids: Int1DArrayLike | None = None, pos: float = 0.5) -> IntPoint | IntPointArray:
-        """Return the coordinates of a point from each branch skeleton.
+        """Return the midpoint of the branches in the graph.
 
         Parameters
         ----------
-        ids : int | np.ndarray | None, optional
-            The id of the branch(es), by default None
-
-        p : float, optional
-            The position of the midpoint on the branch. If p=0.5, the midpoint is the middle of the branch. If p=0, the midpoint is the first point of the branch. If p=1, the midpoint is the last point of the branch.
-
-        infer_from_nodes : bool, optional
-            If True, the midpoint is inferred from the nodes of the branch if the branch curve is not available. By default True.
+        ids : Int1DArrayLike | None, optional
+            The id of the branch(es). If None (by default), the function returns the midpoint of all branches.
+        pos : float, optional
+            The position of the midpoint along the branch. Default is 0.5 (the middle).
 
         Returns
         -------
-        IntPoint | None | list[IntPoint | None] | list[IntPoint]
-            - If ``ids`` is a scalar: a 1D array of shape (2,) containing the coordinate of the midpoint of the requested branch.
-            - If ``ids`` is an iterable of int: a list of such arrays.
+        IntPoint | IntPointArray
+            - If ``ids`` is a scalar: an array of points representing the midpoint of the requested branch.
+            - If ``ids`` is an iterable of int: a list of arrays of points representing the midpoints of the requested branches.
         """  # noqa: E501
 
         def midpoint(internal_id: np.int_ | int) -> IntPoint:
@@ -435,12 +529,10 @@ class VGeometricData:
             if curve is None or curve.shape[0] == 0:
                 nodes = self.parent_graph.branch_list[internal_id]
                 return self.node_coord(nodes).mean(axis=0).round()
-            else:
-                return curve[int(pos * curve.shape[0])]
+            return curve[int(pos * curve.shape[0])]
 
         if ids is None:
             return as_int_points([midpoint(c) for c in range(self.branch_count)])
-
         is_single = np.isscalar(ids)
         ids = as_int_1d(ids)
         return midpoint(ids[0]) if is_single else as_int_points([midpoint(i) for i in ids])
@@ -471,30 +563,24 @@ class VGeometricData:
         return_distance: bool = False,
         interpolate: bool = False,
     ) -> Int1DArray | tuple[Int1DArray, Float1DArray]:
-        """Return the closest point(s) on the branch(es) to a set of point(s).
+        """Return the index of the closest point on the branches to the given points.
 
         Parameters
         ----------
-        points : np.ndarray
-            The coordinates of the point(s) as a 2D array of shape (N, 2).
-
-        branch_ids : int | np.ndarray | None, optional
-            The id of the branch(es), by default None
-
+        pts : PointArrayLike
+            The points to find the closest branch points to.
+        branch_ids : Int1DArrayLike | None, optional
+            The ids of the branches to consider. If None (by default), all branches are considered.
         return_distance : bool, optional
-            Whether to return the distance to the closest point(s) as well, by default False.
-
+            If True, also return the distance to the closest point. Default is False.
         interpolate : bool, optional
-            Whether to interpolate the branch curve when it is composed of several disjoint segments, or when no curve points are present, by default False.
-            The interpolation is a linear interpolation between the disjoint segments, or between the branch nodes if no curve points are present.
+            If True, interpolate the closest point on the branch curve. Default is False.
 
         Returns
         -------
-        np.ndarray
-            The index of the closest point on the branch(es) to the input point(s).
-
-            - If ``branch_ids`` is a scalar, the output is a 1D array of shape (N) containing the indices of the closest points on the branch.
-            - If ``branch_ids`` is an iterable of int, the output is a 2D array of shape (len(ids), N,) containing the indices of the closest points on each branch.
+        Int1DArray | tuple[Int1DArray, Float1DArray]
+            - If ``return_distance`` is False: an array of indices of the closest points on the branches.
+            - If ``return_distance`` is True: a tuple of two arrays, the first being the indices of the closest points on the branches, and the second being the distances to those points.
         """  # noqa: E501
         pts = as_points(pts)
 
@@ -506,8 +592,8 @@ class VGeometricData:
                     nodes_yx = self.node_coord(self.parent_graph.branch_list[branch_id])
                     _, d = nearest_point_on_segment(points, *nodes_yx, return_distance=True)
                     return np.full(points.shape[0], -1), d[:, 0]
-                else:
-                    return np.full(points.shape[0], -1), np.full(points.shape[0], np.inf)
+                return np.full(points.shape[0], -1), np.full(points.shape[0], np.inf)
+
             distances = np.linalg.norm(curve[:, None, :] - points[None, :, :], axis=2)
             curve_ids = np.argmin(distances, axis=0)
             distances = distances[curve_ids, np.arange(points.shape[0])]
@@ -528,9 +614,7 @@ class VGeometricData:
             return curve_ids, distances
 
         branch_ids = np.arange(self.branch_count) if branch_ids is None else as_int_1d(branch_ids)
-
-        branches_closest_index = []
-        branches_closest_distance = []
+        branches_closest_index, branches_closest_distance = [], []
         for i in branch_ids:
             curve_id, dist = closest_index(i, self._branch_curve[i], pts)
             branches_closest_index.append(curve_id)
@@ -538,7 +622,6 @@ class VGeometricData:
 
         if not return_distance:
             return np.stack(branches_closest_index)
-
         return (np.stack(branches_closest_index), np.stack(branches_closest_distance))
 
     @overload
@@ -612,38 +695,750 @@ class VGeometricData:
 
         return closest_node if not return_distance else (closest_node, closest_distance)
 
+    ############################################################################
+
+    Keys: ClassVar[type[Keys]] = Keys
+    type Key = VBranchGeoKey
+
+    def has_branch_data(self, attr_name: VBranchGeoKey[Any] | str) -> bool:
+        """Return True if the branch has the attribute."""
+        try:
+            return str(self.resolve_key(attr_name)) in self._branch_attr
+        except KeyError:
+            return False
+
     @overload
-    def set_branch_curve(self, curve: IntPointArrayLike | None, branch_id: int) -> None: ...
+    def branch_data[T: VBranchGeoDataBase](self, key: VBranchGeoKey[T], branch_id: int) -> T: ...
     @overload
-    def set_branch_curve(
-        self, curve: list[IntPointArrayLike | None], branch_id: Int1DArrayLikeStrict | None = None
-    ) -> None: ...
-    def set_branch_curve(
-        self, curve: None | IntPointArrayLike | list[IntPointArrayLike | None], branch_id: Int1DArrayLike | None = None
+    def branch_data[T: VBranchGeoDataBase](
+        self, key: VBranchGeoKey[T], branch_id: Int1DArrayLikeStrict | None = None
+    ) -> list[T]: ...
+    @overload
+    def branch_data(self, key: str, branch_id: int) -> VBranchGeoDataBase: ...
+    @overload
+    def branch_data(self, key: str, branch_id: Int1DArrayLikeStrict | None = None) -> list[VBranchGeoDataBase]: ...
+    @overload
+    def branch_data(
+        self, key: Sequence[VBranchGeoKey[Any] | str], *, branch_id: int
+    ) -> dict[str, VBranchGeoDataBase]: ...
+    @overload
+    def branch_data(
+        self, key: Sequence[VBranchGeoKey[Any] | str], *, branch_id: Int1DArrayLikeStrict | None = None
+    ) -> dict[str, list[VBranchGeoDataBase]]: ...
+    @overload
+    def branch_data(self, key: None = None, *, branch_id: int) -> dict[str, VBranchGeoDataBase]: ...
+    @overload
+    def branch_data(
+        self, key: None = None, *, branch_id: Int1DArrayLikeStrict | None = None
+    ) -> dict[str, list[VBranchGeoDataBase]]: ...
+    def branch_data(
+        self,
+        key: VBranchGeoKey[Any] | str | Sequence[VBranchGeoKey[Any] | str] | None = None,
+        branch_id: Int1DArrayLike | None = None,
+    ) -> Any:
+        """Return the geometric attribute of one or more branch.
+
+        Parameters
+        ----------
+        key : VBranchGeoKey | str | Sequence[VBranchGeoKey | str] | None
+            The attribute to retrieve. If None, all attributes are returned.
+
+        branch_id : Int1DArrayLike | None, optional
+            The id of the branch(es) to retrieve the attribute for. If None, all branches are returned.
+
+        Returns
+        -------
+        - VBranchGeoDataBase if key is a single attribute and branch_id is a single branch;
+        - list[VBranchGeoDataBase] if key is a single attribute and branch_id is multiple branches or None;
+        - dict[str, VBranchGeoDataBase] if key is multiple attributes or None and branch_id is a single branch;
+        - dict[str, list[VBranchGeoDataBase]] if key and branch_id are both multiple or None.
+        """
+
+        if key is None:
+            if branch_id is None:
+                return self._branch_attr
+            if np.isscalar(branch_id):
+                b = int(branch_id)
+                return {attr: data[b] for attr, data in self._branch_attr.items()}
+            ids = as_int_1d(branch_id)
+            return {attr: [data[i] for i in ids] for attr, data in self._branch_attr.items()}
+
+        attr_single = False
+        if isinstance(key, Sequence) and not isinstance(key, str):
+            if not key:
+                raise ValueError("At least one attribute key must be provided.")
+            resolved_keys = [self.resolve_key(a) for a in key]
+        else:
+            resolved_keys = [self.resolve_key(key)]
+            attr_single = True
+
+        attr_data: dict[str, list[VBranchGeoDataBase]] = {}
+        for rk in resolved_keys:
+            if rk not in self._branch_attr:
+                raise KeyError(f"Attribute '{str(rk)}' not found.")
+            attr_data[str(rk)] = self._branch_attr[rk]
+
+        if branch_id is None:
+            return next(iter(attr_data.values())) if attr_single else attr_data
+
+        is_branch_scalar = np.isscalar(branch_id)
+        ids = as_int_1d(branch_id)
+        sliced = {attr: [data[i] for i in ids] for attr, data in attr_data.items()}
+        if is_branch_scalar:
+            sliced_single = {attr: data for attr, data in sliced.items()}
+            return next(iter(sliced_single.values())) if attr_single else sliced_single
+        return next(iter(sliced.values())) if attr_single else sliced
+
+    def set_branch_data[T: VBranchGeoDataBase](
+        self,
+        key: VBranchGeoKey[T] | str,
+        attr_data: VBranchGeoDataLike[T] | Sequence[VBranchGeoDataLike[T] | None],
+        branch_id: Int1DArrayLike | None = None,
+        *,
+        no_check: bool = False,
     ) -> None:
         """Set a geometric attribute of one or more branch.
 
         Parameters
         ----------
-        curve : None | IntPointArrayLike | list[IntPointArrayLike]
-            The coordinates of the pixels that compose the branches. If None, the branch curve is set to an empty array.
+        key : VBranchGeoKey | str
+            The attribute to set.
+
+        attr_data : VBranchGeoDataLike | Sequence[VBranchGeoDataLike | None]
+            The data to set for the attribute. If a sequence is provided, it must have the same length as the number of branches specified by ``branch_id``.
+
         branch_id : Int1DArrayLike | None, optional
-            The id of the branch(es), by default None
+            The id of the branch(es) to set the attribute for. If None, all branches are set.
+
+        no_check : bool, optional
+            If True, the function will not check the validity of the attribute data. Default is False.
+        """  # noqa: E501
+        rk = self.resolve_key(key)
+        name, attr_type = str(rk), rk.data_type
+        ids = np.arange(self.branch_count) if branch_id is None else as_int_1d(branch_id)
+
+        if isinstance(attr_data, (VBranchGeoDataBase, np.ndarray)):
+            assert len(ids) == 1
+            items_seq: Sequence[VBranchGeoDataLike[T] | None] = [attr_data]
+        else:
+            items_seq = list(attr_data)
+            assert len(items_seq) == len(ids)
+
+        if rk not in self._branch_attr:
+            self._branch_attr[rk] = [attr_type.empty() for _ in range(self.branch_count)]
+        target_list = self._branch_attr[rk]
+
+        for b_id, raw_item in zip(ids, items_seq, strict=True):
+            if raw_item is None:
+                val = attr_type.empty()
+            elif isinstance(raw_item, VBranchGeoDataBase):
+                if not isinstance(raw_item, attr_type):
+                    raise TypeError(f"Expected {attr_type.__name__} for key '{name}', got {type(raw_item).__name__}.")
+                val = raw_item
+            else:
+                val = attr_type.from_numpy(raw_item)
+
+            if not no_check:
+                if err := val.is_invalid(self._geodata_edit_ctx(int(b_id), name)):
+                    raise ValueError(f"Invalid attribute '{name}' for branch {b_id}:\n{err}")
+            target_list[int(b_id)] = val
+
+        if INTEGRITY_CHECK:
+            self.check_integrity()
+
+    def clear_branch_gdata(self, branch_id: Int1DArrayLike) -> None:
+        """Clear the geometric data of a branch.
+
+        Parameters
+        ----------
+        branch_id : Int1DArrayLike
+            The index of the branch(es) to clear.
+
+        """
+        branch_id = as_int_1d(branch_id)
+        for b in branch_id:
+            self._branch_curve[int(b)] = EMPTY_CURVE
+        for key, attr_data in self._branch_attr.items():
+            empty_val = key.data_type.empty()
+            for b in branch_id:
+                attr_data[int(b)] = empty_val
+
+    def clear_attribute(
+        self,
+        *attr: VBranchGeoKey[Any] | str,
+        all_except: VBranchGeoKey[Any] | str | Iterable[VBranchGeoKey[Any] | str] | None = None,
+    ) -> None:
+        """Clear a geometric attribute from all branches.
+
+        Parameters
+        ----------
+        attr_name : VBranchGeoDataKey | Iterable[VBranchGeoDataKey]
+            The name of the attribute(s) to clear.
+        """
+        keys = {self.resolve_key(a) for a in attr}
+        if len(keys) == 0 and all_except is not None:
+            keys = set(self._branch_attr.keys())
+        if all_except is not None:
+            all_except = [all_except] if isinstance(all_except, (VBranchGeoKey, str)) else all_except
+            keys -= {self.resolve_key(k) for k in all_except}
+        for key in keys & set(self._branch_attr.keys()):
+            self._remove_branch_data(key)
+
+    def _infer_or_get_tip_branch(
+        self, key: VBranchTipGeoKey[Any, Any], branch_id: int, *, infer: bool = True
+    ) -> VBranchTipData:
+        assert isinstance(key, VBranchTipGeoKey)
+
+        if key in self._branch_attr:
+            return self._branch_attr[key][branch_id]  # type: ignore
+
+        if infer and key.skeleton_key is not None:
+            if key.skeleton_key in self._branch_attr:
+                skel_val = self._branch_attr[key.skeleton_key][branch_id]
+                if not skel_val.is_empty():
+                    return key.data_type.from_skeleton(skel_val)
+
+        return key.data_type.empty()
+
+    @overload
+    def tip_data[T: VBranchTipData](
+        self,
+        attr: VBranchTipGeoKey[T, Any] | VBranchGeoKey[T] | str,
+        branch_id: int,
+        first_tip: bool,
+        *,
+        infer: bool = True,
+    ) -> T: ...
+    @overload
+    def tip_data[T: VBranchTipData](
+        self,
+        attr: VBranchTipGeoKey[T, Any] | VBranchGeoKey[T] | str,
+        branch_id: Int1DArrayLike | None = None,
+        first_tip: Bool1DArrayLike | None = None,
+        *,
+        infer: bool = True,
+    ) -> npt.NDArray: ...
+    @overload
+    def tip_data(
+        self,
+        attr: Sequence[VBranchTipGeoKey[Any, Any] | VBranchGeoKey[Any] | str] | None = None,
+        branch_id: Int1DArrayLike | None = None,
+        first_tip: Bool1DArrayLike | None = None,
+        *,
+        infer: bool = True,
+    ) -> dict[str, npt.NDArray]: ...
+    def tip_data(
+        self,
+        attr: VBranchGeoKey[Any] | str | Sequence[VBranchGeoKey[Any] | str] | None = None,
+        branch_id: Int1DArrayLike | None = None,
+        first_tip: Bool1DArrayLike | None = None,
+        *,
+        infer: bool = True,
+    ) -> npt.NDArray | dict[str, npt.NDArray]:
+        """Return the tip data of one or more branch.
+
+        Parameters
+        ----------
+        attr : VBranchTipGeoKey | VBranchGeoKey | str | Sequence[VBranchTipGeoKey | VBranchGeoKey | str] | None
+            The attribute(s) to retrieve. If None, all tip attributes are returned.
+
+        branch_id : Int1DArrayLike | None, optional
+            The id of the branch(es) to retrieve the attribute for. If None, all branches are returned.
+
+        first_tip : Bool1DArrayLike | None, optional
+            If provided, a boolean array indicating which tip to retrieve for each branch. If None, both tips are returned.
+
+        infer : bool, optional
+            If True, the function will attempt to infer the tip data from the skeleton data if the tip data is not available.
+
+        Returns
+        -------
+        - npt.NDArray if attr is a single attribute and branch_id is a single branch;
+        - dict[str, npt.NDArray] if attr is multiple attributes or None and branch_id is a single branch;
+        - npt.NDArray if attr is a single attribute and branch_id is multiple branches or None;
+        - dict[str, npt.NDArray] if attr and branch_id are both multiple or None.
+        """  # noqa: E501
+        attr_single = False
+        if attr is None:
+            if infer:
+                tip_keys = [k for k in self._KEYS.values() if isinstance(k, VBranchTipGeoKey)]
+            else:
+                tip_keys = [k for k in self._branch_attr if isinstance(k, VBranchTipGeoKey)]
+        else:
+            if isinstance(attr, Sequence) and not isinstance(attr, str):
+                if not attr:
+                    raise ValueError("At least one attribute key must be provided.")
+                tip_keys = [self.resolve_key(a) for a in attr]
+            else:
+                tip_keys = [self.resolve_key(attr)]
+                attr_single = True
+            assert all(issubclass(k.data_type, VBranchTipData) for k in tip_keys)
+
+        if branch_id is None:
+            is_branch_scalar, ids = False, np.arange(self.branch_count)
+        else:
+            is_branch_scalar, ids = np.isscalar(branch_id), as_int_1d(branch_id)
+
+        out: dict[str, npt.NDArray] = {}
+        for k in tip_keys:
+            name = str(k)
+            if isinstance(k, VBranchTipGeoKey):
+                branch_tips = [np.asarray(self._infer_or_get_tip_branch(k, int(b), infer=infer)) for b in ids]
+            else:
+                if k not in self._branch_attr:
+                    raise KeyError(f"Attribute '{name}' not found.")
+                branch_tips = [np.asarray(self._branch_attr[k][int(b)]) for b in ids]
+
+            if first_tip is None:
+                out[name] = np.stack(branch_tips)
+            elif isinstance(first_tip, (bool, np.bool_)):
+                tip_idx = 0 if first_tip else 1
+                out[name] = np.stack([bt[tip_idx] for bt in branch_tips])
+            else:
+                out[name] = np.stack([bt[0 if t else 1] for bt, t in zip(branch_tips, first_tip, strict=True)])
+
+        if is_branch_scalar:
+            out = {k: v[0] for k, v in out.items()}
+        return next(iter(out.values())) if attr_single else out
+
+    @overload
+    def tip_data_around_node[T: VBranchTipData](
+        self, attrs: VBranchTipGeoKey[T, Any] | VBranchGeoKey[T] | str, node_id: int, *, infer: bool = True
+    ) -> npt.NDArray: ...
+    @overload
+    def tip_data_around_node[T: VBranchTipData](
+        self,
+        attrs: VBranchTipGeoKey[T, Any] | VBranchGeoKey[T] | str,
+        node_id: Int1DArray | None,
+        *,
+        infer: bool = True,
+    ) -> list[npt.NDArray]: ...
+    @overload
+    def tip_data_around_node(
+        self, attrs: Sequence[VBranchGeoKey[Any] | str], node_id: int, *, infer: bool = True
+    ) -> dict[str, npt.NDArray]: ...
+    @overload
+    def tip_data_around_node(
+        self,
+        attrs: Sequence[VBranchGeoKey[Any] | str] | None = None,
+        node_id: Int1DArray | None = None,
+        *,
+        infer: bool = True,
+    ) -> dict[str, list[npt.NDArray]]: ...
+    def tip_data_around_node(
+        self,
+        attrs: VBranchGeoKey[Any] | str | Sequence[VBranchGeoKey[Any] | str] | None = None,
+        node_id: int | Int1DArray | None = None,
+        *,
+        infer: bool = True,
+    ) -> npt.NDArray | list[npt.NDArray] | dict[str, npt.NDArray] | dict[str, list[npt.NDArray]]:
+        """Return the tip data of one or more branch around a node.
+
+        Parameters
+        ----------
+        attrs : VBranchTipGeoKey | VBranchGeoKey | str | Sequence[VBranchTipGeoKey | VBranchGeoKey | str] | None
+            The attribute(s) to retrieve. If None, all tip attributes are returned.
+
+        node_id : int | Int1DArray | None, optional
+            The id of the node(s) to retrieve the attribute for. If None, all nodes are returned.
+
+        infer : bool, optional
+            If True, the function will attempt to infer the tip data from the skeleton data if the tip data is not available.
+
+        Returns
+        -------
+        - npt.NDArray if attrs is a single attribute and node_id is a single node;
+        - list[npt.NDArray] if attrs is a single attribute and node_id is multiple nodes or None;
+        - dict[str, npt.NDArray] if attrs is a sequence of attributes and node_id is a single node;
+        - dict[str, list[npt.NDArray]] if attrs is a sequence of attributes and node_id is multiple nodes or None.
+        """  # noqa: E501
+        attr_single = False
+        if attrs is None:
+            if infer:
+                tip_keys = [k for k in self._KEYS.values() if isinstance(k, VBranchTipGeoKey)]
+            else:
+                tip_keys = [k for k in self._branch_attr if isinstance(k, VBranchTipGeoKey)]
+        elif isinstance(attrs, Sequence) and not isinstance(attrs, str):
+            tip_keys = [self.resolve_key(a) for a in attrs]
+        else:
+            tip_keys = [self.resolve_key(attrs)]
+            attr_single = True
+
+        if node_id is None:
+            is_single, node_ids = False, np.arange(self.node_count)
+        else:
+            is_single, node_ids = np.isscalar(node_id), as_int_1d(node_id)
+
+        branch_ids, branch_dirs = self.parent_graph.adjacent_branches_per_node(node_ids, return_branch_direction=True)
+
+        if attr_single:
+            k = tip_keys[0]
+            out: list[np.ndarray] = []
+            for bids, bdirs in zip(branch_ids, branch_dirs, strict=True):
+                items = [
+                    np.asarray(
+                        self._infer_or_get_tip_branch(k, int(b), infer=infer)
+                        if isinstance(k, VBranchTipGeoKey)
+                        else self._branch_attr[k][int(b)]
+                    )
+                    for b in bids
+                ]
+                out.append(np.stack([d[0 if bdir else 1] for d, bdir in zip(items, bdirs, strict=True)]))
+            return out[0] if is_single else out
+
+        curves = [self.branch_curve(bids) for bids in branch_ids]
+        out_dict: dict[str, list[npt.NDArray]] = {"branches": branch_ids} | {str(k): [] for k in tip_keys}
+        nan = np.array([np.nan, np.nan], dtype=np.float32)
+        out_dict["yx"] = [
+            np.stack([c[0 if d else -1] if len(c) else nan for c, d in zip(node_curves, dirs, strict=True)])
+            for node_curves, dirs in zip(curves, branch_dirs, strict=True)
+        ]
+
+        for k in tip_keys:
+            name = str(k)
+            for bids, bdirs in zip(branch_ids, branch_dirs, strict=True):
+                items = [
+                    np.asarray(
+                        self._infer_or_get_tip_branch(k, int(b), infer=infer)
+                        if isinstance(k, VBranchTipGeoKey)
+                        else self._branch_attr[k][int(b)]
+                    )
+                    for b in bids
+                ]
+                out_dict[name].append(np.stack([d[0 if bdir else 1] for d, bdir in zip(items, bdirs, strict=True)]))
+
+        return {k: v[0] for k, v in out_dict.items()} if is_single else out_dict
+
+    @overload
+    def tip_coord(self, branch_id: int, first_tip: bool) -> IntPoint: ...
+    @overload
+    def tip_coord(self, branch_id: int, first_tip: None = None) -> IntPointArray[Literal[2]]: ...
+    @overload
+    def tip_coord(
+        self, branch_id: Int1DArrayLikeStrict | None = None, *, first_tip: Bool1DArrayLike
+    ) -> IntPointArray[Any]: ...
+    @overload
+    def tip_coord(
+        self, branch_id: Int1DArrayLikeStrict | None = None, first_tip: None = None
+    ) -> IntPointMap[Any, Literal[2]]: ...
+    def tip_coord(
+        self, branch_id: Int1DArrayLike | None = None, first_tip: Bool1DArrayLike | None = None
+    ) -> IntPoint | IntPointArray[Literal[2]] | IntPointMap[Any, Literal[2]]:
+        """Return the coordinates of the tip of one or more branch.
+
+        Parameters
+        ----------
+        branch_id : Int1DArrayLike | None, optional
+            The id of the branch(es) to retrieve the tip coordinates for. If None, all branches are returned.
+        first_tip : Bool1DArrayLike | None, optional
+            If provided, a boolean array indicating which tip to retrieve for each branch. If None, both tips are returned.
+
+        Returns
+        -------
+        - IntPoint if branch_id is a single branch and first_tip is a single tip;
+        - IntPointArray[2] if branch_id is a single branch and first_tip is None or multiple tips;
+        - IntPointArray[B] if branch_id is multiple branches and first_tip is a single tip;
+        - IntPointMap[B, 2] if branch_id is multiple branches and first_tip is None or multiple tips.
+        """  # noqa: E501
+        if branch_id is None:
+            single_branch, branch_id = False, np.arange(self.branch_count)
+        else:
+            single_branch, branch_id = np.isscalar(branch_id), as_int_1d(branch_id)
+        branch_curves = self.branch_curve(branch_id)
+
+        tips_coord = []
+        for b, curve in enumerate(branch_curves):
+            if curve is None or len(curve) <= 1:
+                assert self.parent_graph is not None, "The parent graph is not set."
+                tips_coord.append(self.node_coord(self.parent_graph.branch_list[branch_id[b]]).round())
+            else:
+                tips_coord.append(curve[[0, -1]])
+        tips_coord = IntPointMap.as_map(tips_coord)
+
+        if first_tip is not None:
+            if type(first_tip) in (bool, np.bool_):
+                tips_coord = tips_coord[:, 0] if first_tip else tips_coord[:, 1]
+            else:
+                first_tip = np.atleast_1d(first_tip).astype(bool).flatten()
+                tip_id = np.where(first_tip[:, None, None], 0, 1)
+                tips_coord = np.take_along_axis(tips_coord, tip_id, axis=1).squeeze(1).view(IntPointArray)
+        return tips_coord[0] if single_branch else tips_coord
+
+    @overload
+    def tip_tangent(
+        self,
+        branch_id: int,
+        first_tip: bool,
+        *,
+        attr: VBranchTipGeoKey[VBranchTipTangent, Any] | VBranchGeoKey[VBranchTipTangent] | str = Keys.TIPS_TANGENT,
+    ) -> Point: ...
+    @overload
+    def tip_tangent(
+        self,
+        branch_id: int,
+        first_tip: None = None,
+        *,
+        attr: VBranchTipGeoKey[VBranchTipTangent, Any] | VBranchGeoKey[VBranchTipTangent] | str = Keys.TIPS_TANGENT,
+    ) -> PointArray[Literal[2]]: ...
+    @overload
+    def tip_tangent(
+        self,
+        branch_id: Int1DArrayLikeStrict | None = None,
+        *,
+        first_tip: Bool1DArrayLike,
+        attr: VBranchTipGeoKey[VBranchTipTangent, Any] | VBranchGeoKey[VBranchTipTangent] | str = Keys.TIPS_TANGENT,
+    ) -> PointArray[Any]: ...
+    @overload
+    def tip_tangent(
+        self,
+        branch_id: Int1DArrayLikeStrict | None = None,
+        first_tip: None = None,
+        *,
+        attr: VBranchTipGeoKey[VBranchTipTangent, Any] | VBranchGeoKey[VBranchTipTangent] | str = Keys.TIPS_TANGENT,
+    ) -> PointMap[Any, Literal[2]]: ...
+    def tip_tangent(
+        self,
+        branch_id: Int1DArrayLike | None = None,
+        first_tip: Bool1DArrayLike | None = None,
+        *,
+        attr: VBranchTipGeoKey[VBranchTipTangent, Any] | VBranchGeoKey[VBranchTipTangent] | str = Keys.TIPS_TANGENT,
+    ) -> Point | PointArray | PointMap:
+        """Return the tangent vector at the tip of one or more branch.
+
+        Parameters
+        ----------
+        branch_id : Int1DArrayLike | None, optional
+            The id of the branch(es) to retrieve the tangent for. If None, all branches are returned.
+        first_tip : Bool1DArrayLike | None, optional
+            If provided, a boolean array indicating which tip to retrieve for each branch. If None, both tips are returned.
+        attr : VBranchTipGeoKey | VBranchGeoKey | str, optional
+            The attribute to retrieve. Default is Keys.TIPS_TANGENT.
+
+        Returns
+        -------
+        - Point if branch_id is a single branch and first_tip is a single tip;
+        - PointArray[2] if branch_id is a single branch and first_tip is None or multiple tips;
+        - PointArray[2] if branch_id is multiple branches and first_tip is a single tip;
+        - PointMap[B, 2] if branch_id is multiple branches and first_tip is None or multiple tips.
+        """  # noqa: E501
+        assert issubclass(self.resolve_key(attr).data_type, VBranchTipTangent), (
+            f"Attribute '{attr}' is not a tip tangent attribute."
+        )
+        if branch_id is None:
+            single_branch, branch_id = False, np.arange(self.branch_count)
+        else:
+            single_branch, branch_id = np.isscalar(branch_id), as_int_1d(branch_id)
+        tangents = self.tip_data(attr, branch_id, first_tip, infer=True)
+        unknown_tangents: npt.NDArray[np.bool_] = np.isnan(tangents).any(axis=1) | np.all(tangents == 0, axis=1)
+
+        if unknown_tangents.any():
+            assert self.parent_graph is not None, "The parent graph is not set."
+            branch_list = self.parent_graph.branch_list
+
+            return_both_tips = first_tip is None
+            if return_both_tips:
+                first_tip = np.tile([True, False], len(tangents))
+                tangents = tangents.reshape(-1, 2)
+            elif isinstance(first_tip, bool):
+                first_tip = np.full(len(tangents), first_tip)
+            else:
+                first_tip = as_bool_1d(first_tip)
+
+            unknown_tangents = np.isnan(tangents).any(axis=1) | np.all(tangents == 0, axis=1)
+            if unknown_tangents.any():
+                unk_branches = (np.repeat(branch_id, 2) if return_both_tips else branch_id)[unknown_tangents]
+                nodes = branch_list[unk_branches]
+                loop_branches = nodes[:, 0] == nodes[:, 1]
+                if loop_branches.any():
+                    warnings.warn(
+                        f"Branch(es): {np.unique(unk_branches[loop_branches])} are self-loop branches "
+                        "with invalid tangents.",
+                        stacklevel=2,
+                    )
+                    nodes = nodes[~loop_branches]
+                    loop_idx = np.argwhere(unknown_tangents).flatten()[loop_branches]
+                    tangents[loop_idx] = 0
+                    unknown_tangents[loop_idx] = False
+
+                unk_first_tip: npt.NDArray[np.bool_] = first_tip[unknown_tangents]
+                if nodes.shape != 0:
+                    t = np.diff(self.node_coord(nodes.flatten()).reshape(-1, 2, 2), axis=1).squeeze(1)
+                    t_zero = np.all(t == 0, axis=1)
+                    if not t_zero.all():
+                        t[~t_zero] = t[~t_zero] / np.linalg.norm(t[~t_zero], axis=1)[:, None]
+                        t[~unk_first_tip] *= -1
+                    tangents[unknown_tangents] = t
+
+            if return_both_tips:
+                tangents = tangents.reshape(-1, 2, 2)
+        tangents = tangents.view(PointMap if first_tip is None else PointArray)
+        return tangents[0] if single_branch else tangents
+
+    def _remove_branch_data(self, key: VBranchGeoKey[Any] | str) -> None:
+        self._branch_attr.pop(self.resolve_key(key), None)
+
+    def branch_data_by_types[T: VBranchGeoDataBase](self, attr_type: Type[T]) -> dict[str, list[T]]:
+        return {
+            name: values
+            for name, values in self._branch_attr.items()
+            if issubclass(self.resolve_key(name).data_type, attr_type)
+        }  # type: ignore
+
+    @overload
+    def branch_bspline(
+        self, branch_id: int, attr: VBranchGeoKey[VBranchBSpline] | str = Keys.BSPLINE, fill: bool = False
+    ) -> VBranchBSpline: ...
+    @overload
+    def branch_bspline(
+        self,
+        branch_id: Int1DArrayLikeStrict | None = None,
+        attr: VBranchGeoKey[VBranchBSpline] | str = Keys.BSPLINE,
+        fill: bool = False,
+    ) -> list[VBranchBSpline]: ...
+    def branch_bspline(
+        self,
+        branch_id: Int1DArrayLike | None = None,
+        attr: VBranchGeoKey[VBranchBSpline] | str = Keys.BSPLINE,
+        fill: bool = False,
+    ) -> VBranchBSpline | list[VBranchBSpline]:
+        """Return the B-spline of one or more branch.
+
+        Parameters
+        ----------
+        branch_id : Int1DArrayLike | None, optional
+            The id of the branch(es) to retrieve the B-spline for. If None, all branches are returned.
+
+        attr : VBranchGeoKey | str, optional
+            The attribute to retrieve. Default is Keys.BSPLINE.
+
+        fill : bool, optional
+            If True, the B-spline will be filled with interpolated points at the tips of the branch. Default is False.
+
+        Returns
+        -------
+        - VBranchBSpline if branch_id is a single branch;
+        - list[VBranchBSpline] if branch_id is multiple branches or None.
+        """
+        key = self.resolve_key(attr)
+        assert issubclass(key.data_type, VBranchBSpline)
+        if key not in self._branch_attr:
+            raise KeyError(f"Attribute '{str(key)}' not found.")
+        all_bsplines: list[VBranchBSpline] = self._branch_attr[key]  # type: ignore
+        if branch_id is None:
+            is_single, branch_ids = False, np.arange(self.branch_count)
+            bsplines: list[VBranchBSpline] = all_bsplines
+        else:
+            is_single, branch_ids = np.isscalar(branch_id), as_int_1d(branch_id)
+            bsplines = [all_bsplines[int(b)] for b in branch_ids]
+
+        if fill:
+
+            def fill_bspline(b_id: np.int_, bspline: VBranchBSpline) -> VBranchBSpline:
+                """Fill a VBranchBSpline with interpolated points."""
+                tips_yx = self.node_coord(self.parent_graph.branch_list[b_id])
+                return VBranchBSpline(bspline.interpolate(tips_yx, tips_yx, smoothing=0.5))
+
+            bsplines = [fill_bspline(b, d) for b, d in zip(branch_ids, bsplines, strict=True)]
+        return bsplines[0] if is_single else bsplines
+
+    @overload
+    def set_branch_bspline(
+        self,
+        bspline: BSplineLike,
+        branch_id: int,
+        *,
+        attr: VBranchGeoKey[VBranchBSpline] | str = Keys.BSPLINE,
+        no_check: bool = False,
+    ) -> None: ...
+    @overload
+    def set_branch_bspline(
+        self,
+        bspline: Sequence[BSplineLike | None],
+        branch_id: Int1DArrayLikeStrict | None = None,
+        *,
+        attr: VBranchGeoKey[VBranchBSpline] | str = Keys.BSPLINE,
+        no_check: bool = False,
+    ) -> None: ...
+    def set_branch_bspline(
+        self,
+        bspline: BSplineLike | Sequence[BSplineLike | None],
+        branch_id: Int1DArrayLike | None = None,
+        *,
+        attr: VBranchGeoKey[VBranchBSpline] | str = Keys.BSPLINE,
+        no_check: bool = False,
+    ) -> None:
+        """Set the B-spline of one or more branch.
+
+        Parameters
+        ----------
+        bspline : BSplineLike | Sequence[BSplineLike | None]
+            The B-spline(s) to set for the branch(es). If a sequence is provided, it must have the same length as the number of branches specified by ``branch_id``.
+
+        branch_id : Int1DArrayLike | None, optional
+            The id of the branch(es) to set the B-spline for. If None, all branches are set.
+
+        attr : VBranchGeoKey | str, optional
+            The attribute to set. Default is Keys.BSPLINE.
+
+        no_check : bool, optional
+            If True, the function will not check the validity of the B-spline. Default is False.
         """  # noqa: E501
         if branch_id is not None and np.isscalar(branch_id):
-            curve = [as_int_points(curve) if curve is not None else EMPTY_CURVE]
-        branch_id = as_int_1d(branch_id) if branch_id is not None else np.arange(self.branch_count)
+            bs_list = [VBranchBSpline(bspline) if bspline is not None else VBranchBSpline.empty()]  # type: ignore
+        else:
+            bs_list = [VBranchBSpline(b) if b is not None else VBranchBSpline.empty() for b in bspline]  # type: ignore
+        self.set_branch_data(attr, bs_list, branch_id, no_check=no_check)
 
-        assert isinstance(curve, list), "The curve should be a list of arrays."
-        assert len(branch_id) == len(curve), "The number of branches and curves should be the same."
-        for i, c in zip(branch_id, curve, strict=True):
-            if c is None:
-                self._branch_curve[i] = EMPTY_CURVE
+    ####################################################################################################################
+    #  === GRAPH MANIPULATION ===
+    ####################################################################################################################
+    def _reindex_nodes(self, new_node_index: Int1DArrayLike) -> None:
+        self._node_coord = reorder_array(self._node_coord, new_node_index)
+
+    def _append_nodes(self, node_coords: PointArrayLike) -> None:
+        self._node_coord = np.vstack([self._node_coord, as_points(node_coords)]).view(PointArray)
+
+    def _drop_nodes(self, node_ids: Int1DArray) -> None:
+        self._node_coord = np.delete(self._node_coord, node_ids, axis=0).view(PointArray)
+
+    def _merge_nodes(self, cluster: Int1DArray, weight: Float1DArray | None = None) -> None:
+        if weight is None:
+            weight = np.ones(len(cluster), dtype=np.float64)
+        else:
+            weight = np.ones(len(cluster)) / len(cluster) if (wt := np.sum(weight)) == 0 else weight / wt
+        self._node_coord[cluster[0]] = np.sum(weight[:, None] * self.node_coord(cluster), axis=0)
+
+    def _reindex_branches(self, new_branch_index: Int1DArray) -> None:
+        inverted_index = invert_lookup(new_branch_index)
+        self._branch_curve = [self._branch_curve[i] for i in inverted_index]
+        self._branch_attr = {k: [v[i] for i in inverted_index] for k, v in self._branch_attr.items()}
+
+    def _append_nodes_and_branches(self, other: VGeoData, apply_domain: bool = True) -> None:
+        if apply_domain:
+            other = other.transform(warped_domain=self.domain)
+        self._node_coord = np.concatenate([self._node_coord, other._node_coord]).view(PointArray)
+        self._branch_curve += other._branch_curve
+        for attr_name, attr_data in self._branch_attr.items():
+            if attr_name in other._branch_attr:
+                attr_data += other._branch_attr[attr_name]
             else:
-                self._branch_curve[i] = readonly(as_int_points(c))
+                attr_data += [self.resolve_key(attr_name).data_type.empty() for _ in range(len(other._branch_curve))]
+
+    def _append_empty_branches(self, n: int) -> None:
+        self._branch_curve += [EMPTY_CURVE] * n
+        for attr_name, attr_list in self._branch_attr.items():
+            attr_list += [self.resolve_key(attr_name).data_type.empty() for _ in range(n)]
+
+    def _append_branch_duplicates(self, branches_id: Int1DArrayLike, new_branches_id: Int1DArrayLike) -> None:
+        branches_id = np.atleast_1d(branches_id).flatten().astype(int)
+        new_branches_id = np.atleast_1d(new_branches_id).flatten().astype(int)
+        B = len(self._branch_curve)
+        new_ids = new_branches_id - B
+        self._branch_curve += [self._branch_curve[branches_id[i]] for i in new_ids]
+        for attr_list in self._branch_attr.values():
+            attr_list += [attr_list[branches_id[i]].copy() for i in new_ids]
 
     def _geodata_edit_ctx(self, branch_id: int, attr_name: str = "") -> BranchGeoDataEditContext:
-        """Return the context of a branch."""
         return BranchGeoDataEditContext(
             attr_name=attr_name,
             branch_id=branch_id,
@@ -652,8 +1447,284 @@ class VGeometricData:
             info={},
         )
 
+    def _branch_data_by_types(
+        self,
+    ) -> tuple[
+        dict[VBranchGeoKey[Any], list[VBranchSkeletonData]],
+        dict[VBranchTipGeoKey[Any, Any], list[VBranchTipData]],
+        dict[VBranchGeoKey[Any], list[VBranchGeoDataBase]],
+    ]:
+        """Split the branch data into three dictionaries based on their data type: skeleton data, tip data, and other."""  # noqa: E501
+        skel_attr: dict[VBranchGeoKey[Any], list[VBranchSkeletonData]] = {}
+        tip_attr: dict[VBranchTipGeoKey[Any, Any], list[VBranchTipData]] = {}
+        global_attr: dict[VBranchGeoKey[Any], list[VBranchGeoDataBase]] = {}
+        for key in self._branch_attr:
+            if isinstance(key, VBranchTipGeoKey):
+                tip_attr[key] = self._branch_attr[key]  # type: ignore
+            elif isinstance(key.data_type, VBranchSkeletonData):
+                skel_attr[key] = self._branch_attr[key]  # type: ignore
+            else:
+                global_attr[key] = self._branch_attr[key]
+        return skel_attr, tip_attr, global_attr
+
+    def _merge_branches(self, consecutive_branches: Int1DArray) -> None:
+        """Merge consecutive branches into a single branch.
+        This function only merges the branch data on the first provided id.
+        It does not remove the other branches from the geometric representation!
+        The user should call `remove_branches` to remove the other branches after merging.
+        """
+        b_ids = [int(b) for b in consecutive_branches]
+        b0 = b_ids[0]
+
+        # === Merge the branches curves ===
+        curves = self.branch_curve(consecutive_branches)
+        not_empty_curves = [b for b in curves if b is not EMPTY_CURVE and b is not None]
+        if len(not_empty_curves):
+            self._branch_curve[b0] = readonly(IntPointArray.concatenate(not_empty_curves))
+        else:
+            return
+
+        # === Merge the branches data ===
+        ctx = self._geodata_edit_ctx(b0).set_info(curves=curves)
+        skel_attr, tip_attr, global_attr = self._branch_data_by_types()
+
+        def merge_attr(key: VBranchGeoKey[Any], attr: list[Any]) -> None:
+            attr[b0] = key.data_type.merge([attr[b] for b in b_ids], ctx.set_name(str(key)))
+
+        for key, attr in skel_attr.items():
+            merge_attr(key, attr)
+        for key, attr in tip_attr.items():
+            if key.skeleton_key is not None and key.skeleton_key in skel_attr:
+                attr[b0] = key.data_type.from_skeleton(skel_attr[key.skeleton_key][b0])
+            else:
+                merge_attr(key, attr)
+        for key, attr in global_attr.items():
+            merge_attr(key, attr)
+
+    def _split_branch[N: int](
+        self, b0: int, split_curve_ids: Float1DArray[N] | Int1DArray[N], split_coord: PointArray[N] | None
+    ) -> None:
+        """Split a branch into two branches at a given position. This function assumes that N branches and nodes were appended at the end of the graph (where N=len(split_curve_ids)).
+
+        Parameters
+        ----------
+        branch_id : int
+            The graph index of the branch to split.
+
+        split_curve_ids : Float1DArray[N] | Int1DArray[N]
+            The the curve index where the branch must be splitted as an array of shape (N,). The values are either the index of the curve point or the relative position along the curve (between 0 and 1).
+
+        split_coord : IntPointArray[N] | None
+            The position where the split nodes should be added as an array of shape (N, 2).
+            If None, the split position is inferred from the curve.
+        """  # noqa: E501
+        if len(split_curve_ids) == 0:
+            return
+        assert split_curve_ids.ndim == 1, "Invalid split positions."
+        if split_coord is not None:
+            assert split_coord.shape == (len(split_curve_ids), 2), "Invalid split coordinates."
+
+        curve = self.branch_curve(b0)
+        C = len(curve)
+        n_splits = len(split_curve_ids)
+
+        # === Prepare new curves and split coordinates ===
+        if C == 0:
+            split_bin = [0 for _ in range(n_splits + 2)]
+            new_curves = [IntPointArray.empty() for _ in range(n_splits + 1)]
+
+            n1, n2 = self.node_coord(self.parent_graph.branch_list[b0])
+            if split_coord is None:
+                a = np.linspace(0, 1, n_splits + 2, endpoint=True)[1:-1, None]
+                explicit_split_coord = as_points(a * n1[None, :] + (1 - a) * n2[None, :])
+            else:
+                explicit_split_coord = as_points(split_coord)
+        else:
+            split_bin = [0] + [int(sp * C) if 0 < sp < 1 else int(sp) for sp in split_curve_ids] + [C]
+            new_curves = [curve[s:e] for s, e in itertools.pairwise(split_bin)]
+            explicit_split_coord = as_points(curve[split_bin[1:-1]] if split_coord is None else split_coord)
+
+        # === Split the curve and add new curves ===
+        self._branch_curve[b0] = new_curves[0]
+        new_branch_ids = list(range(self.branch_count, self.branch_count + n_splits))
+        self._branch_curve.extend(new_curves[1:])
+
+        # === Add the new nodes ===
+        self._node_coord = PointArray.concatenate([self._node_coord, explicit_split_coord])
+
+        # === Split the branch geo data ===
+        ctx = self._geodata_edit_ctx(b0)
+        ctx.info["new_curves"] = new_curves
+        skel_attr, tip_attr, global_attr = self._branch_data_by_types()
+
+        def split_attr(key: VBranchGeoKey[Any], attr: list[Any]) -> None:
+            split_attrs = key.data_type.split(attr[b0], split_bin, ctx.set_name(str(key)))
+            assert len(split_attrs) == n_splits + 1, (
+                f"Invalid number of split attributes for '{str(key)}'. "
+                f"(Got {len(split_attrs)} but expected {n_splits + 1})"
+            )
+            attr[b0] = split_attrs[0]
+            attr.extend(split_attrs[1:])
+
+        for key, attr in skel_attr.items():
+            split_attr(key, attr)
+        for key, attr in tip_attr.items():
+            if key.skeleton_key is not None and key.skeleton_key in skel_attr:
+                for b in [b0] + new_branch_ids:
+                    attr[b] = key.data_type.from_skeleton(skel_attr[key.skeleton_key][b])
+            else:
+                split_attr(key, attr)
+        for key, attr in global_attr.items():
+            split_attr(key, attr)
+
+    def _flip_branch_direction(self, branch_id: Int1DArrayLike) -> None:
+        """Flip the direction of one or more branches."""
+        branch_id = [int(_) for _ in as_int_1d(branch_id)]
+        skel_attr, tip_attr, global_attr = self._branch_data_by_types()
+        ordered_attr = {**skel_attr, **tip_attr, **global_attr}
+        for b in branch_id:
+            # === Flip the branch curve ===
+            if not len(curve := self._branch_curve[b]) > 0:
+                continue
+            self._branch_curve[b] = readonly(np.flip(curve, axis=0))
+
+            # === Flip the branch data ===
+            ctx = self._geodata_edit_ctx(b)
+            for key, attr in ordered_attr.items():
+                attr[b] = attr[b].flip(ctx.set_name(str(key)))
+
+    def check_integrity(
+        self,
+        ignore_parent_data=False,
+        on_error: Literal["raise", "warn", "report"] | None = None,
+        stacklevel: int = 1,
+    ) -> CheckReport:
+        check_parent = not ignore_parent_data and self._parent_graph is not None
+        if on_error is None:
+            if INTEGRITY_CHECK is False:
+                return CheckReport()
+            on_error = INTEGRITY_CHECK or "report"
+        report = CheckReport(on_error=on_error, stacklevel=stacklevel + 1)
+
+        if check_parent and self._node_coord.shape[0] != self.parent_graph.node_count:
+            report.log_error("Geometric Data", f"Invalid nodes count: {self._node_coord.shape[0]}")
+        if check_parent and len(self._branch_curve) != self.parent_graph.branch_count:
+            report.log_error("Geometric Data", f"Invalid number of branches curves: {len(self._branch_curve)}")
+
+        for key, attr_data in self._branch_attr.items():
+            for i, data in enumerate(attr_data):
+                if data is None:
+                    report.log_error("Geometric Data", f"Missing attribute '{str(key)}' for branch {i}.")
+                elif is_invalid := data.is_invalid(ctx=self._geodata_edit_ctx(i, str(key))):
+                    report.log_error(
+                        "Geometric Data", f"Invalid attribute data '{str(key)}' for branch {i}.", is_invalid
+                    )
+        return report
+
+    def transform(
+        self,
+        projection: Transform | None = None,
+        *,
+        warped_domain: IntRect | Literal["full", "same"] = "full",
+        inplace: bool = False,
+    ) -> VGeoData:
+        """Apply a transformation to the geometric data.
+
+        All branch geometric attributes that can't be transformed will be removed.
+
+        Parameters
+        ----------
+        transform : FundusProjection
+            The transformation to apply.
+
+        warped_domain : Rect or 'full' or 'same', optional
+            The domain to use for the warped coordinates. If 'full' (by default), the full domain of the projection is used. If 'same', the same domain as the original coordinates is used. If a Rect is given, it is used as the domain for the warped coordinates.
+
+        inplace : bool, optional
+            If True, apply the transformation in place, by default False.
+
+        Returns
+        -------
+        VGeometricData
+            The transformed geometric data.
+        """  # noqa: E501
+        if not inplace:
+            self = self.copy()
+        if projection is None:
+            projection = IdentityTransform()
+        if warped_domain == "full":
+            new_domain = projection.transform_domain(self._domain)
+        elif warped_domain == "same":
+            new_domain = self._domain
+        else:  # warped_domain is a Rect
+            new_domain = warped_domain
+
+        projection = Translation(self._domain.top_left) @ projection @ Translation(-new_domain.top_left)
+        self._domain = new_domain.as_positive_size()
+
+        all_curves = IntPointArray.concatenate(self._branch_curve)
+        curves_splits = np.cumsum([len(c) for c in self._branch_curve[:-1]])
+        all_curves_transformed = projection.transform(all_curves)
+        self._node_coord = projection.transform(self._node_coord)
+
+        skel_attr, tip_attr, global_attr = self._branch_data_by_types()
+        ordered_attr = {**skel_attr, **tip_attr, **global_attr}
+
+        transformed_curves = [as_points(c) for c in np.split(all_curves_transformed, curves_splits)]
+        for b, (curve, t_curve) in enumerate(zip(self._branch_curve, transformed_curves, strict=True)):
+            if curve is None or len(curve) == 0:
+                continue
+            prev_d, new_d = curve.diff().norm, t_curve.diff().norm
+
+            if new_d.shape[0] != 0:
+                ls = new_d / (prev_d + 1e-8)
+                ls = np.concatenate([ls[:1], ls, ls[-1:]])
+                local_scale = (ls[1:] + ls[:-1]) / 2
+            else:
+                local_scale = np.ones(len(t_curve), dtype=np.float64)
+            t_curve = t_curve.round()
+
+            if not isinstance(projection, AffineTransform) or projection.as_translation() is None:
+                # If the projection is not a translation, remove consecutive duplicate points
+                new_id = as_int_1d(remove_consecutive_duplicates(t_curve, return_index=True)[1])  # type: ignore
+                if np.all(new_id == np.arange(len(new_id))):
+                    cleaned_curve, new_id = t_curve, None
+                else:
+                    cleaned_curve, new_id = t_curve[new_id], new_id
+            else:
+                cleaned_curve, new_id = t_curve, None
+
+            ctx = self._geodata_edit_ctx(b).set_info(local_scale=local_scale, transformed_curve=t_curve)
+            for key, attr in ordered_attr.items():
+                try:
+                    ctx_attr = ctx.set_name(str(key))
+                    attr[b] = attr[b].transform(projection, ctx_attr)
+                    if new_id is not None:
+                        attr[b] = attr[b].resample(new_id, ctx_attr)
+                except NotImplementedError:
+                    self._remove_branch_data(key)
+                    ordered_attr.pop(key)
+
+            self._branch_curve[b] = readonly(cleaned_curve)
+
+        return self
+
+    def resample_branch_curve(self, branch_id: int, idx: npt.NDArray[np.int_]) -> None:
+        curve = self._branch_curve[branch_id][idx, :]
+        ctx = self._geodata_edit_ctx(branch_id)
+        skel_attr, tip_attr, global_attr = self._branch_data_by_types()
+        ordered_attr = {**skel_attr, **tip_attr, **global_attr}
+        for key, attr in ordered_attr.items():
+            attr[branch_id] = attr[branch_id].resample(idx, ctx.set_name(str(key)))
+        self._branch_curve[branch_id] = curve
+
+    def sample_branch_curves(self, n_points: int) -> None:
+        for branch_id, curve in enumerate(self._branch_curve):
+            if (N := len(curve)) > n_points:
+                self.resample_branch_curve(branch_id, np.linspace(0, N - 1, n_points, endpoint=True, dtype=np.int_))
+
     ####################################################################################################################
-    #  === COMPUTABLE GEOMETRIC PROPERTIES ===
+    #  === VISUALISATION TOOLS ===
     ####################################################################################################################
     def skeleton_label_map(
         self,
@@ -661,7 +1732,7 @@ class VGeometricData:
         boundaries: bool = False,
         calibre: bool | Literal["tip"] = False,
         *,
-        boundaries_attr=None,
+        boundaries_attr: VBranchGeoKey[Any] | str | None = None,
         connect_nodes: bool = False,
         interpolate: bool = False,
     ) -> Int2DArray:
@@ -709,39 +1780,38 @@ class VGeometricData:
             else:
                 nodes_coord = torch.empty(0, 2, dtype=torch.int)
                 branch_list = torch.empty(0, 2, dtype=torch.int)
-            branch_label_map_torch = torch.from_numpy(branch_label_map)
-            draw_skeleton_labels(curves, branch_label_map_torch, nodes_coord, branch_list, interpolate)
+            draw_skeleton_labels(curves, torch.from_numpy(branch_label_map), nodes_coord, branch_list, interpolate)
 
         if boundaries or calibre:
             from skimage.draw import line
 
             if boundaries_attr is None:
-                try:
-                    calibre_desc = self._fetch_branch_data_descriptor(VBranchGeoData.Fields.BOUNDARIES)
-                except KeyError:
-                    try:
-                        calibre_desc = self._fetch_branch_data_descriptor(VBranchGeoData.Fields.TIPS_BOUNDARIES)
-                    except KeyError:
-                        raise KeyError("No calibre attribute found.") from None
+                if self.has_branch_data(Keys.BOUNDARIES):
+                    bound_key = Keys.BOUNDARIES
+                elif self.has_branch_data(Keys.TIPS_BOUNDARIES):
+                    bound_key = Keys.TIPS_BOUNDARIES
+                else:
+                    raise KeyError("No boundaries attribute found.")
             else:
-                calibre_desc = self._fetch_branch_data_descriptor(boundaries_attr)
-            assert issubclass(calibre_desc.geo_type, (VBranchGeoData.TipsData, VBranchGeoData.Curve)), (
-                f"Invalid attribute for boundaries of branches tips: {calibre_desc.name}."
-            )
-            boundaries_data = self.branch_data(calibre_desc)
+                bound_key = self.resolve_key(boundaries_attr)
+                if not self.has_branch_data(bound_key):
+                    raise KeyError(f"Attribute {bound_key} not found.")
+
+            assert issubclass(bound_key.data_type, (VBranchTipData, VBranchSkeletonData))
+            boundaries_data = self.branch_data(bound_key)
 
             if calibre:
                 only_tip = calibre == "tip"
                 lines = []
                 for branch_id, b_bound_data in zip(range(self.branch_count), boundaries_data, strict=True):
-                    if isinstance(b_bound_data, VBranchGeoData.TipsData):
-                        for boundL, boundR in b_bound_data.data.astype(np.int_):
+                    if isinstance(b_bound_data, VBranchTipData):
+                        for boundL, boundR in np.asarray(b_bound_data).astype(np.int_):
                             lines += [(Point(*boundL), Point(*boundR), branch_id + 1)]
-                    elif isinstance(b_bound_data, VBranchGeoData.Curve):
-                        bounds_lr = b_bound_data.data.astype(np.int_)
-                        if bounds_lr.shape[0] == 0:
+                    elif isinstance(b_bound_data, VBranchSkeletonData):
+                        bounds_lr = np.asarray(b_bound_data).astype(np.int_)
+                        if bounds_lr.shape == 0:
                             continue
-                        for boundL, boundR in [bounds_lr[0]] if only_tip else bounds_lr[::4]:
+                        for boundL, boundR in [bounds_lr] if only_tip else bounds_lr[::4]:
                             lines += [(Point(*boundL), Point(*boundR), branch_id + 1)]
                         lines += [(Point(*bounds_lr[-1, 0]), Point(*bounds_lr[-1, 1]), branch_id + 1)]
 
@@ -750,10 +1820,7 @@ class VGeometricData:
                         branch_label_map[line(*p0, *p1)] = color
 
             if boundaries:
-                bounds_lr = [
-                    _.data.astype(np.int32) if _ is not None else VBranchGeoData.TipsData.empty_data()
-                    for _ in boundaries_data
-                ]
+                bounds_lr = [np.asarray(_).astype(np.int32) for _ in boundaries_data]
                 bounds_l = [torch.from_numpy(bound[:, 0]) for bound in bounds_lr]
                 bounds_r = [torch.from_numpy(bound[:, 1]) for bound in bounds_lr]
                 empty = torch.empty(0, 2, dtype=torch.int)
@@ -774,1335 +1841,17 @@ class VGeometricData:
         from ..utils.rasterization import rasterize_branch
 
         out: Int2DArray = np.zeros(self.domain.to_shape(), dtype=np.int32)  # type: ignore
+        if not self.has_branch_data(Keys.BOUNDARIES):
+            raise KeyError(f"Attribute {Keys.BOUNDARIES} not found. Cannot rasterize branches without boundaries.")
         for i, curve in enumerate(self.branch_curve()):
             if curve is not None and len(curve) > 0:
-                boundaries = self.branch_data(VBranchGeoData.Fields.BOUNDARIES, i)
-                if boundaries is None:
-                    continue
-
-                rasterize_branch(curve, boundaries.data, out, fill_value=i + 1)
-
+                boundaries = self.branch_data(Keys.BOUNDARIES, i)
+                if not boundaries.is_empty():
+                    rasterize_branch(curve, np.asarray(boundaries), out, fill_value=i + 1)
         return out
 
-    @overload
-    def branch_arc_length(self, branch_id: int, fast_approximation=True) -> float: ...
-    @overload
-    def branch_arc_length(
-        self, branch_id: Int1DArrayLikeStrict | None = None, fast_approximation=True
-    ) -> Float1DArray: ...
-    def branch_arc_length(
-        self, branch_id: Int1DArrayLike | None = None, fast_approximation=True
-    ) -> float | Float1DArray:
-        """Return the arc length of the branches.
-
-        Parameters
-        ----------
-        branch_id : Int1DArrayLike | None, optional
-            The id of the branch(es) to retrieve the length.
-            If None (by default), the length of all branches is returned.
-
-        fast_approximation : bool, optional
-            If True (by default), the arc length is approximated by the number of pixels in the branch curve.
-            If False, the arc length is computed as the sum of the Euclidean distances between consecutive points in the branch curve.
-
-        Returns
-        -------
-        float | Float1DArray
-            The arc length of the branches. If ``branch_id`` is a scalar, a float is returned. If ``branch_id`` is an iterable of int, a 1D array of floats is returned.
-        """  # noqa: E501
-        if branch_id is None:
-            is_single = False
-            branch_id = np.arange(self.branch_count)
-        else:
-            is_single = np.isscalar(branch_id)
-            branch_id = as_int_1d(branch_id)
-
-        arc = []
-        for curve in self.branch_curve(branch_id):
-            if curve is None:
-                arc.append(0)
-            elif fast_approximation:
-                arc.append(curve.shape[0])
-            else:
-                arc.append(np.linalg.norm(curve[-1] - curve[0]))
-        return float(arc[0]) if is_single else as_float_1d(arc)
-
-    @overload
-    def branch_chord_length(self, branch_id: int) -> float: ...
-    @overload
-    def branch_chord_length(self, branch_id: Int1DArrayLikeStrict | None = None) -> Float1DArray: ...
-    def branch_chord_length(self, branch_id: Int1DArrayLike | None = None) -> float | Float1DArray:
-        """Return the chord length of the branches.
-
-        Parameters
-        ----------
-        branch_id : Int1DArrayLike | None, optional
-            The id of the branch(es) to retrieve the length.
-            If None (by default), the length of all branches is returned.
-
-        Returns
-        -------
-        float | Float1DArray
-            The chord length of the branches. If ``branch_id`` is a scalar, a float is returned. If ``branch_id`` is an iterable of int, a 1D array of floats is returned.
-        """  # noqa: E501
-        if branch_id is None:
-            is_single = False
-            branch_id = np.arange(self.branch_count)
-        else:
-            is_single = np.isscalar(branch_id)
-            branch_id = as_int_1d(branch_id)
-        chord = []
-
-        for curve in self.branch_curve(branch_id):
-            if curve is None:
-                chord.append(0)
-            else:
-                chord.append((curve[-1] - curve[0]).norm)
-        return float(chord[0]) if is_single else as_float_1d(chord)
-
-    ####################################################################################################################
-    #  === BRANCH GEOMETRIC ATTRIBUTES ===
-    ####################################################################################################################
-    def has_branch_data(self, attr_name: VBranchGeoDataKey) -> bool:
-        """Return True if the branch has the attribute."""
-        try:
-            desc = self._fetch_branch_data_descriptor(attr_name)
-            return desc is not None
-        except KeyError:
-            return False
-
-    @overload
-    def branch_data[T: VBranchGeoDataBase](self, attr_name: VBranchGeoDataKey[T], branch_id: int) -> T: ...
-    @overload
-    def branch_data[T: VBranchGeoDataBase](
-        self, attr_name: VBranchGeoDataKey[T], branch_id: Int1DArrayLikeStrict | None = None
-    ) -> list[T]: ...
-    @overload
-    def branch_data[T: VBranchGeoDataBase](
-        self, attr_name: list[VBranchGeoDataKey[T]], *, branch_id: int
-    ) -> dict[str, T]: ...
-    @overload
-    def branch_data[T: VBranchGeoDataBase](
-        self, attr_name: list[VBranchGeoDataKey[T]], *, branch_id: Int1DArrayLikeStrict | None = None
-    ) -> dict[str, list[T]]: ...
-    @overload
-    def branch_data(self, *, branch_id: int) -> dict[str, VBranchGeoDataBase]: ...
-    @overload
-    def branch_data(self, *, branch_id: Int1DArrayLikeStrict | None = None) -> dict[str, list[VBranchGeoDataBase]]: ...
-    def branch_data[T: VBranchGeoDataBase](
-        self,
-        attr_name: VBranchGeoDataKey[T] | list[VBranchGeoDataKey[T]] | None = None,
-        branch_id: Int1DArrayLike | None = None,
-    ) -> (
-        T
-        | list[T]
-        | dict[str, T]
-        | dict[str, VBranchGeoDataBase]
-        | dict[str, list[T]]
-        | dict[str, list[VBranchGeoDataBase]]
-    ):
-        """Return the attribute of a branch.
-
-        Parameters
-        ----------
-        branch_id : int
-            The id of the branch.
-
-        attr_name : str
-            The name of the attribute.
-
-        Returns
-        -------
-        VBranchGeoAttr
-            The attribute of the branch.
-        """
-        if attr_name is None:
-            if branch_id is None:
-                return self._branch_data_dict
-            if np.isscalar(branch_id):
-                return {
-                    attr: data
-                    for attr, attr_data in self._branch_data_dict.items()
-                    if (data := attr_data[int(branch_id)]) is not None
-                }
-            else:
-                branch_id = as_int_1d(branch_id)
-                return {attr: [attr_data[i] for i in branch_id] for attr, attr_data in self._branch_data_dict.items()}
-
-        attr_single = False
-        if isinstance(attr_name, list):
-            attr_desc = [self._fetch_branch_data_descriptor(attr) for attr in attr_name]
-        else:
-            attr_desc = [self._fetch_branch_data_descriptor(attr_name)]
-            attr_single = True
-        attr_data = {desc.name: self._fetch_branches_attr(desc) for desc in attr_desc}
-
-        if branch_id is None:
-            return attr_data if not attr_single else next(iter(attr_data.values()))
-
-        is_branch_scalar = np.isscalar(branch_id)
-        branch_id = as_int_1d(branch_id)
-        if any(branch_id < 0):
-            warnings.warn(
-                f"Data for negative branch ID ({branch_id}) used to be replaced with None. "
-                "This behavior was deprecated and removed. "
-                "Now negative values are interpreted as indices from the end.",
-                DeprecationWarning,
-                stacklevel=2,
-            )
-
-        attr_data = {attr: [attr_data[attr][i] for i in branch_id] for attr in attr_data}
-        if is_branch_scalar:
-            attr_data = {attr: data[0] for attr, data in attr_data.items()}
-        return attr_data if not attr_single else next(iter(attr_data.values()))
-
-    @overload
-    def tip_data[T: VBranchTipsData](
-        self,
-        attr: VBranchGeoDataKey[T],
-        branch_id: Int1DArrayLike | None = None,
-        first_tip: Bool1DArrayLike | None = None,
-    ) -> npt.NDArray: ...
-    @overload
-    def tip_data[T: VBranchTipsData](
-        self,
-        attr: Sequence[VBranchGeoDataKey[T]] | None = None,
-        branch_id: Int1DArrayLike | None = None,
-        first_tip: Bool1DArrayLike | None = None,
-    ) -> dict[str, npt.NDArray]: ...
-    def tip_data[T: VBranchTipsData](
-        self,
-        attr: VBranchGeoDataKey[T] | Sequence[VBranchGeoDataKey[T]] | None = None,
-        branch_id: Int1DArrayLike | None = None,
-        first_tip: Bool1DArrayLike | None = None,
-    ) -> npt.NDArray | dict[str, npt.NDArray]:
-        """Return the geometric data of the tips of the given branch(es).
-
-        Parameters
-        ----------
-        branch_id : int | np.ndarray | None, optional
-            The id of the branch(es), by default None
-
-        attr : str | list[str] | None, optional
-            The name of the attribute(s) to return. If None, all the attributes are returned, by default None
-
-        first_tip : bool | np.ndarray | None, optional
-
-            - If None (by default), return both tips of the branch(es).
-            - If True, return the first tip of the branch(es).
-            - If False, return the second tip of the branch(es).
-            - If an array of bool, return the first or the second tip of each branch according to the value of the array.
-
-        Returns
-        -------
-        np.ndarray
-            When ``attrs`` is a name of a single :class:`VBranchTipsData` attribute, only its data is returned.
-            - If first_tip is not None, the data is an array of shape (b, ...) where b is the length of ``branch_ids`` or (, ...) if ``branch_ids`` is a scalar.
-            - If first_tip is None, the data is an array of shape (b, 2, ...) where b is the length of ``branch_ids`` or (2, ...) if ``branch_ids`` is a scalar.
-
-        dict[str, np.ndarray]
-            When ``attrs`` is a list of names of :class:`VBranchTipsData` attributes, a dictionary is returned with the attribute names as keys and the corresponding numpy arrays as values.
-
-        """  # noqa: E501
-        attr_single = False
-        if attr is None:
-            attr_desc: list[VBranchGeoDescriptor[T]] = [
-                desc
-                for desc in self._branches_attrs_descriptors.values()
-                if issubclass(desc.geo_type, VBranchGeoData.TipsData)
-            ]
-        else:
-            if isinstance(attr, Sequence) and not isinstance(attr, str):
-                attr_desc = [self._fetch_branch_data_descriptor(attr) for attr in attr]
-            else:
-                attr_desc = [self._fetch_branch_data_descriptor(attr)]
-                attr_single = True
-            assert all(
-                attr.geo_type is not None and issubclass(attr.geo_type, VBranchGeoData.TipsData) for attr in attr_desc
-            ), "All requested attributes must be of type VBranchGeoData.TipsData."
-
-        if branch_id is None:
-            is_branch_scalar = False
-            branch_id = np.arange(self.branch_count)
-        else:
-            is_branch_scalar = np.isscalar(branch_id)
-            branch_id = as_int_1d(branch_id)
-
-        tip_data = {}
-
-        for desc in attr_desc:
-            # Select the attribute
-            all_branches_data = self._fetch_branches_attr(desc)
-            # then select the requested branch and tip(s) data
-            if first_tip is None:
-                tip_data[desc.name] = np.stack([all_branches_data[b].data for b in branch_id])
-            elif isinstance(first_tip, (bool, np.bool_)):
-                tip = 0 if first_tip else 1
-                tip_data[desc.name] = np.stack([all_branches_data[b].data[tip] for b in branch_id])
-            else:
-                tip_data[desc.name] = np.stack(
-                    [all_branches_data[b].data[0 if tip else 1] for b, tip in zip(branch_id, first_tip, strict=True)]
-                )
-
-        # If the branch_id is a scalar, return only the data of the first branch
-        if is_branch_scalar:
-            tip_data = {attr: data[0] for attr, data in tip_data.items()}
-        # If the attr is a scalar, return only the data of the first attribute
-        return tip_data if not attr_single else next(iter(tip_data.values()))
-
-    @overload
-    def tip_data_around_node[T: VBranchTipsData](self, attrs: VBranchGeoDataKey[T], node_id: int) -> npt.NDArray: ...
-    @overload
-    def tip_data_around_node[T: VBranchTipsData](
-        self, attrs: VBranchGeoDataKey[T], node_id: Int1DArray | None
-    ) -> list[npt.NDArray]: ...
-    @overload
-    def tip_data_around_node[T: VBranchTipsData](
-        self, attrs: list[VBranchGeoDataKey[T]], node_id: int
-    ) -> dict[str, npt.NDArray]: ...
-    @overload
-    def tip_data_around_node[T: VBranchTipsData](
-        self,
-        attrs: list[VBranchGeoDataKey[T]] | None = None,
-        node_id: Int1DArray | None = None,
-    ) -> dict[str, list[npt.NDArray]]: ...
-    def tip_data_around_node[T: VBranchTipsData](
-        self,
-        attrs: VBranchGeoDataKey[T] | list[VBranchGeoDataKey[T]] | None = None,
-        node_id: int | Int1DArray | None = None,
-    ) -> npt.NDArray | list[npt.NDArray] | dict[str, npt.NDArray] | dict[str, list[npt.NDArray]]:
-        """Return the geometric data of the tips of the branches incident to a node.
-
-        Parameters
-        ----------
-        attrs : str | list[str] | None, optional
-            The name of the attribute(s) to return. If None, all the attributes are returned, by default None
-
-        node_id : int | np.ndarray | None, optional
-            The id of the node(s), by default None
-
-        Returns
-        -------
-        np.ndarray | list[np.ndarray]
-            If ``attrs`` is a name of a single :class:`VBranchTipsData` attribute, only its data is returned.
-
-            - If ``nodes_id`` is a scalar, the data is an array of shape (b, ...) where b is the number of branches incident to the node.
-            - If ``nodes_id`` is an iterable of int, the data is a list of such arrays.
-
-        dict[str, np.ndarray] | dict[str, list[np.ndarray]]
-            A dictionary storing the requested tips data and a "branches" entry containing the ids of the branches incident to the nodes.
-
-            - If ``nodes_id`` is a scalar, the "branches" entry is a 1D array of length b, and all other entries are arrays of shape (b, ...) where b is the number of branches incident to the node.
-            - If ``nodes_id`` is an iterable of int, all entries are lists of such arrays.
-        """  # noqa: E501
-        attr_single = False
-        if attrs is None:
-            attrs_ = list(self._branches_attrs_descriptors.values())
-        elif isinstance(attrs, list):
-            attrs_ = [self._fetch_branch_data_descriptor(attr) for attr in attrs]
-        else:
-            attrs_ = [self._fetch_branch_data_descriptor(attrs)]
-            attr_single = True
-        attr_names = [attr.name for attr in attrs_ if issubclass(attr.geo_type, VBranchGeoData.TipsData)]
-
-        if node_id is None:
-            is_single = False
-            node_id = np.arange(self.node_count)
-        else:
-            is_single = np.isscalar(node_id)
-            node_id = as_int_1d(node_id)
-
-        branch_ids, branch_dirs = self.parent_graph.adjacent_branches_per_node(node_id, return_branch_direction=True)
-
-        if attr_single:
-            attr_data = self._branch_data_dict[attr_names[0]]
-            out: list[np.ndarray] = []
-            for bids, bdirs in zip(branch_ids, branch_dirs, strict=True):
-                data = [attr_data[_] for _ in bids]
-                data = np.stack([d.data[0 if bdir else 1] for d, bdir in zip(data, bdirs, strict=True)])
-                out.append(data)
-            return out[0] if is_single else out
-
-        else:
-            curves = [self.branch_curve(bids) for bids in branch_ids]
-            out_dict: dict[str, list[npt.NDArray]] = {"branches": branch_ids} | {attr: [] for attr in attr_names}
-            nan = np.array([np.nan, np.nan], dtype=np.float32)
-            out_dict["yx"] = [
-                np.stack([c[0 if d else -1] if len(c) else nan for c, d in zip(node_curves, dirs, strict=True)])
-                for node_curves, dirs in zip(curves, branch_dirs, strict=True)
-            ]
-
-            for attr in attr_names:
-                attr_data = self._branch_data_dict[attr]
-                for bids, bdirs in zip(branch_ids, branch_dirs, strict=True):
-                    data = [attr_data[_] for _ in bids]
-                    data = np.stack([bdata.data[0 if bdir else 1] for bdata, bdir in zip(data, bdirs, strict=True)])
-                    out_dict[attr].append(data)
-            return {k: v[0] for k, v in out_dict.items()} if is_single else out_dict
-
-    @overload
-    def tip_coord(self, branch_id: int, first_tip: bool) -> IntPoint: ...
-    @overload
-    def tip_coord(self, branch_id: int, first_tip: None = None) -> IntPointArray[Literal[2]]: ...
-    @overload
-    def tip_coord(
-        self, branch_id: Int1DArrayLikeStrict | None = None, *, first_tip: Bool1DArrayLike
-    ) -> IntPointArray[Any]: ...
-    @overload
-    def tip_coord(
-        self, branch_id: Int1DArrayLikeStrict | None = None, first_tip: None = None
-    ) -> IntPointMap[Any, Literal[2]]: ...
-    def tip_coord(
-        self, branch_id: Int1DArrayLike | None = None, first_tip: Bool1DArrayLike | None = None
-    ) -> IntPoint | IntPointArray | IntPointMap:
-        """Return the coordinates of the tips of the branches. If the branch curve is not set, the coordinates of the connected node is used.
-
-        Parameters
-        ----------
-        branch_id : int | np.ndarray | None, optional
-            The id of the branch(es), by default None
-
-        first_tip : bool | np.ndarray | None, optional
-            - If None, return the coordinates of both tips of the branch(es).
-            - If True, return the coordinates of the first tip of the branch(es).
-            - If False, return the coordinates of the second tip of the branch(es).
-            - If an array of bool, return the coordinates of the first or the second tip of each branch according to the value of the array.
-
-            .. warning::
-                This option requires the parent graph to be set.
-
-        Returns
-        -------
-        np.ndarray
-            The coordinates of the tips of the branch(es).
-
-            - If first_tip is not None, the data is an array of shape (b, 2) where b is the length of ``branch_ids`` or (2, ) if ``branch_ids`` is a scalar.
-            - If first_tip is None, the data is an array of shape (b, 2, 2) where b is the length of ``branch_ids`` or (2, 2) if ``branch_ids`` is a scalar.
-        """  # noqa: E501
-        if branch_id is None:
-            single_branch = False
-            branch_id = np.arange(self.branch_count)
-        else:
-            single_branch = np.isscalar(branch_id)
-            branch_id = as_int_1d(branch_id)
-        branch_curves = self.branch_curve(branch_id)
-
-        tips_coord = []
-        for b, curve in enumerate(branch_curves):
-            if curve is None or len(curve) <= 1:
-                assert self.parent_graph is not None, "The parent graph is not set."
-                tips_coord.append(self.node_coord(self.parent_graph.branch_list[branch_id[b]]).round())
-            else:
-                tips_coord.append(curve[[0, -1]])
-        tips_coord = IntPointMap.as_map(tips_coord)
-
-        if first_tip is not None:
-            if type(first_tip) in (bool, np.bool_):
-                tips_coord = tips_coord[:, 0] if first_tip else tips_coord[:, 1]
-            else:
-                first_tip = np.atleast_1d(first_tip).astype(bool).flatten()
-                tip_id = np.where(first_tip[:, None, None], 0, 1)
-                tips_coord = np.take_along_axis(tips_coord, tip_id, axis=1).squeeze(1).view(IntPointArray)
-        return tips_coord[0] if single_branch else tips_coord
-
-    @overload
-    def tip_tangent(
-        self,
-        branch_id: int,
-        first_tip: bool,
-        *,
-        attr: VBranchGeoDataKey[VBranchTipsTangents] = VBranchGeoData.Fields.TIPS_TANGENT,
-    ) -> Point: ...
-    @overload
-    def tip_tangent(
-        self,
-        branch_id: int,
-        first_tip: None = None,
-        *,
-        attr: VBranchGeoDataKey[VBranchTipsTangents] = VBranchGeoData.Fields.TIPS_TANGENT,
-    ) -> PointArray[Literal[2]]: ...
-    @overload
-    def tip_tangent(
-        self,
-        branch_id: Int1DArrayLikeStrict | None = None,
-        *,
-        first_tip: Bool1DArrayLike,
-        attr: VBranchGeoDataKey[VBranchTipsTangents] = VBranchGeoData.Fields.TIPS_TANGENT,
-    ) -> PointArray[Any]: ...
-    @overload
-    def tip_tangent(
-        self,
-        branch_id: Int1DArrayLikeStrict | None = None,
-        first_tip: None = None,
-        *,
-        attr: VBranchGeoDataKey[VBranchTipsTangents] = VBranchGeoData.Fields.TIPS_TANGENT,
-    ) -> PointMap[Any, Literal[2]]: ...
-    def tip_tangent(
-        self,
-        branch_id: Int1DArrayLike | None = None,
-        first_tip: Bool1DArrayLike | None = None,
-        *,
-        attr: VBranchGeoDataKey[VBranchTipsTangents] = VBranchGeoData.Fields.TIPS_TANGENT,
-    ) -> Point | PointArray | PointMap:
-        """Return the tangent of the tips of the branches. Tangents are unit vectors oriented towards the inside of the branch. If the tangent is not set, it is inferred from the branch curve or the nodes.
-
-        Parameters
-        ----------
-        branch_id : int | np.ndarray | None, optional
-            The id of the branch(es), by default None
-
-        first_tip : bool | np.ndarray | None, optional
-            - If None, return the tangent of both tips of the branch(es).
-            - If True, return the tangent of the first tip of the branch(es).
-            - If False, return the tangent of the second tip of the branch(es).
-            - If an array of bool, return the tangent of the first or the second tip of each branch according to the value of the array.
-
-        infer_from_nodes_if_missing : bool, optional
-            If True, infer the branch directions from the nodes if the tangent is missing, by default True.
-
-            .. warning::
-                This option requires the parent graph to be set.
-
-        attr : str, optional
-            The name of the attribute to return, by default "TIPS_TANGENT"
-
-        Returns
-        -------
-        np.ndarray
-            The tangent of the tips of the branch(es).
-
-            - If first_tip is not None, the data is an array of shape (b, 2) where b is the length of ``branch_ids`` or (2, ) if ``branch_ids`` is a scalar.
-            - If first_tip is None, the data is an array of shape (b, 2, 2) where b is the length of ``branch_ids`` or (2, 2) if ``branch_ids`` is a scalar.
-        """  # noqa: E501
-        if branch_id is None:
-            single_branch = False
-            branch_id = np.arange(self.branch_count)
-        else:
-            single_branch = np.isscalar(branch_id)
-            branch_id = as_int_1d(branch_id)
-
-        tangents = self.tip_data(attr, branch_id, first_tip)
-        unknown_tangents: npt.NDArray[np.bool_] = np.isnan(tangents).any(axis=1) | np.all(tangents == 0, axis=1)
-
-        if unknown_tangents.any():
-            assert self.parent_graph is not None, (
-                "The parent graph is not set, impossible to infer the branch directions."
-            )
-            branch_list = self.parent_graph.branch_list
-
-            return_both_tips = first_tip is None
-            if return_both_tips:
-                first_tip = np.tile([True, False], len(tangents))
-                tangents = tangents.reshape(-1, 2)
-            elif isinstance(first_tip, bool):
-                first_tip = np.full(len(tangents), first_tip)
-            else:
-                first_tip = np.atleast_1d(first_tip).astype(bool).flatten()
-
-            unknown_tangents: npt.NDArray[np.bool_] = np.isnan(tangents).any(axis=1) | np.all(tangents == 0, axis=1)
-            if unknown_tangents.any():
-                unk_branches = branch_id
-                if return_both_tips:
-                    unk_branches = np.repeat(unk_branches, 2)
-                unk_branches = unk_branches[unknown_tangents]
-                nodes = branch_list[unk_branches]
-                loop_branches = nodes[:, 0] == nodes[:, 1]
-                if loop_branches.any():
-                    warnings.warn(
-                        f"Branch(es): {np.unique(unk_branches[loop_branches])} are self-loop branches "
-                        "with invalid tangents, their tips tangent will be set to (0, 0).",
-                        stacklevel=2,
-                    )
-                    nodes = nodes[~loop_branches]
-                    loop_branches = np.argwhere(unknown_tangents).flatten()[loop_branches]
-                    tangents[loop_branches] = 0
-                    unknown_tangents[loop_branches] = False
-
-                unk_first_tip: npt.NDArray[np.bool_] = first_tip[unknown_tangents]
-
-                if nodes.shape[0] != 0:
-                    t = np.diff(self.node_coord(nodes.flatten()).reshape(-1, 2, 2), axis=1).squeeze(1)
-                    t_zero = np.all(t == 0, axis=1)
-                    if t_zero.any():
-                        warnings.warn(
-                            f"The nodes of branch(es) {np.unique(unk_branches[t_zero])} are superposed,"
-                            "their tips tangent will be set to (0, 0).",
-                            stacklevel=2,
-                        )
-                    if not t_zero.all():
-                        t[~t_zero] = t[~t_zero] / np.linalg.norm(t[~t_zero], axis=1)[:, None]
-                        t[~unk_first_tip] *= -1
-                    tangents[unknown_tangents] = t
-
-            if return_both_tips:
-                tangents = tangents.reshape(-1, 2, 2)
-        tangents = tangents.view(PointMap if first_tip is None else PointArray)
-        return tangents[0] if single_branch else tangents
-
-    def set_branch_data[T: VBranchGeoDataBase](
-        self,
-        attr_name: VBranchGeoDataKey[T],
-        attr_data: VBranchGeoDataLike[T] | Sequence[VBranchGeoDataLike[T] | None],
-        branch_id: Int1DArrayLike | None = None,
-        *,
-        no_check=False,
-    ) -> None:
-        """Set a geometric attribute of one or more branch.
-
-        Parameters
-        ----------
-        attr_name : str
-            The name of the attribute
-        attr_data : VBranchGeoAttr | np.ndarray | list[VBranchGeoAttr | np.ndarray | None]
-            The attribute data to set. If a list is provided, the length should be the same as the number of branches.
-        branch_id : int  |  npt.NDArray[np.int32] | None, optional
-            The id of the branch(es), by default None
-        no_check : bool, optional
-            If True, do not check the validity of the attribute data, by default False
-
-        """  # noqa: E501
-        # === Check Arguments ===
-        # Check: branch_id
-        if branch_id is None:
-            branch_id = np.arange(self.branch_count)
-        else:
-            branch_id = as_int_1d(branch_id)
-
-        # Check: attr_data
-        if isinstance(attr_data, VBranchGeoDataBase):
-            assert len(branch_id) == 1, "Invalid number of branches for attribute data."
-            attr_data = [attr_data]
-        else:
-            attr_data = copy(attr_data)
-            assert len(attr_data) == len(branch_id), "Invalid number of branches for attribute data."
-
-        attr_desc = VBranchGeoData.Descriptor.parse(attr_name)
-        attr_name = attr_desc.name
-        attr_type = attr_desc.geo_type
-
-        attr_processed: list[VBranchGeoDataBase] = [attr_desc.empty] * len(attr_data)
-        for i, data in enumerate(attr_data):
-            if data is None:
-                continue
-
-            ctx = self._geodata_edit_ctx(branch_id[i], attr_name)
-
-            if isinstance(data, np.ndarray):
-                if attr_type is None:
-                    attr_type = VBranchGeoData.Curve
-                data = attr_type(data)  # pyright: ignore[reportCallIssue]
-            if attr_type is not None:
-                assert isinstance(data, attr_type), (
-                    f"Inconsistent type for attribute {attr_name} of branch {branch_id[i]}: {type(data)}. "
-                    f"Previous branches were of type: {attr_type}."
-                )
-            elif isinstance(data, VBranchGeoDataBase):
-                attr_type = type(data)
-            else:
-                raise ValueError(f"Invalid type for attribute data: {type(data)}.")
-            if not no_check:
-                is_invalid = data.is_invalid(ctx=ctx)
-                if is_invalid:
-                    raise ValueError(f"Invalid attribute {attr_name} of branch {branch_id[i]}.\n{is_invalid}.")
-            attr_processed[i] = data
-
-        # === Set Attribute ===
-        attr = self._fetch_branches_attr(attr_name, attr_type, emplace=True)
-        for i, data in zip(branch_id, attr_processed, strict=True):
-            assert data is not None, "Unexpected None attribute data."
-            if issubclass(attr_type, VBranchGeoData.TipsData) and data is None:
-                data = attr_type.create_empty()
-            attr[i] = data
-
-        if INTEGRITY_CHECK:
-            self.check_integrity()
-
-    def _fetch_branches_attr[T: VBranchGeoDataBase](
-        self, attr_name: VBranchGeoDataKey[T], attr_type: Type[T] | None = None, *, emplace: bool = False
-    ) -> list[T]:
-        """Fetch the attribute data of all branches."""
-        desc = self._fetch_branch_data_descriptor(attr_name, attr_type, emplace=emplace)
-        attr_data: list[T | None] | None = self._branch_data_dict.get(desc.name, None)  # type: ignore
-
-        if attr_data is None:
-            empty_data: list[T] = [desc.empty] * self.branch_count
-            self._branch_data_dict[desc.name] = empty_data  # type: ignore
-            return empty_data
-
-        return [_ if _ is not None else desc.empty for _ in attr_data]
-
-    def _fetch_branch_data_descriptor[T: VBranchGeoDataBase](
-        self, attr_name: VBranchGeoDataKey[T], attr_type: Type[T] | None = None, *, emplace: bool = False
-    ) -> VBranchGeoDescriptor[T]:
-        """Fetch the attribute descriptor of a branch."""
-
-        attr_desc = VBranchGeoData.Descriptor.parse(attr_name, attr_type)
-        attr_type = attr_desc.geo_type
-
-        desc = self._branches_attrs_descriptors.get(attr_desc.name, None)
-        if desc is None:
-            if emplace:
-                if attr_desc.geo_type is None:
-                    raise TypeError(f"Creation of attribute {attr_desc.name} failed: impossible to infer its type.")
-                self._branches_attrs_descriptors[attr_desc.name] = attr_desc
-                return attr_desc
-            else:
-                raise KeyError(f"Attribute {attr_name} not found.")
-        elif attr_type is not None:
-            if not issubclass(attr_type, desc.geo_type):
-                raise TypeError(f"Invalid type for attribute {attr_name}: {attr_type}. Expected type: {desc.geo_type}.")
-        return desc
-
-    def _remove_branch_data(self, attr_name: VBranchGeoDataKey) -> None:
-        """Remove an attribute data of a branch."""
-        self._branch_data_dict.pop(attr_name, None)
-        self._branches_attrs_descriptors.pop(attr_name, None)
-
-    ####################################################################################################################
-    #  === BRANCHES GEOMETRIC ATTRIBUTES SPECIALIZATION  ===
-    ####################################################################################################################
-    @overload
-    def set_branch_bspline(
-        self,
-        bspline: BSplineLike,
-        branch_id: int,
-        *,
-        attr_name: VBranchGeoDataKey[VBranchBSpline] = VBranchGeoData.Fields.BSPLINE,
-        no_check=False,
-    ) -> None: ...
-    @overload
-    def set_branch_bspline(
-        self,
-        bspline: list[BSplineLike],
-        branch_id: Int1DArrayLikeStrict | None = None,
-        *,
-        attr_name: VBranchGeoDataKey[VBranchBSpline] = VBranchGeoData.Fields.BSPLINE,
-        no_check=False,
-    ) -> None: ...
-    def set_branch_bspline(
-        self,
-        bspline: BSplineLike | list[BSplineLike],
-        branch_id: Int1DArrayLike | None = None,
-        *,
-        attr_name: VBranchGeoDataKey[VBranchBSpline] = VBranchGeoData.Fields.BSPLINE,
-        no_check=False,
-    ) -> None:
-        """Set a BSpline representation of one or more branch.
-
-        Parameters
-        ----------
-        name : str
-            The name of the attribute
-
-        bspline : BSpline | list[BSpline]
-            The BSpline representation of the branch. If a list is provided, the length should be the same as the number of branches.
-
-        branch_id : int  |  npt.NDArray[np.int32] | None, optional
-            The id of the branch(es), by default None
-
-        graph_index : bool, optional
-            Whether the branch_id is indexed according to the graph (True) or to the internal representation (False), by default True.
-
-        no_check : bool, optional
-            If True, do not check the validity of the attribute data, by default False
-        """  # noqa: E501
-        if branch_id is not None and np.isscalar(branch_id):
-            bspline_ = [VBranchGeoData.BSpline(bspline)]  # pyright: ignore[reportArgumentType]
-        else:
-            empty = VBranchGeoData.Fields.BSPLINE.empty
-            bspline_ = [VBranchGeoData.BSpline(b) if b is not None else empty for b in bspline]  # pyright: ignore[reportArgumentType]
-        self.set_branch_data(attr_name, bspline_, branch_id, no_check=no_check)
-
-    @overload
-    def branch_bspline(
-        self,
-        branch_id: int,
-        attr: VBranchGeoDataKey[VBranchBSpline] = VBranchGeoData.Fields.BSPLINE,
-        fill: bool = False,
-    ) -> BSpline: ...
-    @overload
-    def branch_bspline(
-        self,
-        branch_id: Int1DArrayLikeStrict | None = None,
-        attr: VBranchGeoDataKey[VBranchBSpline] = VBranchGeoData.Fields.BSPLINE,
-        fill: bool = False,
-    ) -> list[BSpline]: ...
-    def branch_bspline(
-        self,
-        branch_id: Int1DArrayLike | None = None,
-        attr: VBranchGeoDataKey[VBranchBSpline] = VBranchGeoData.Fields.BSPLINE,
-        fill: bool = False,
-    ) -> BSpline | list[BSpline]:
-        """Return the BSpline representation of a branch.
-
-        Parameters
-        ----------
-        branch_id : int | np.ndarray, optional
-            The index of the branch(es) to retrieve the BSpline representation.
-
-            If None (by default), return the BSpline representation of all the branches.
-
-        attr : str
-            The name of the attribute
-
-        fill : bool, optional
-            If True, interpolate missing BSpline data.
-
-
-        Returns
-        -------
-        BSpline
-            The BSpline representation of the branch.
-        """
-        # Check that the attribute is a BSpline
-        self._fetch_branch_data_descriptor(attr, VBranchGeoData.BSpline)
-
-        # Fetch the data
-        if branch_id is None:
-            is_single = False
-            branch_ids = np.arange(self.branch_count)
-            bsplines = self.branch_data(attr)
-        else:
-            is_single = np.isscalar(branch_id)
-            branch_ids = as_int_1d(branch_id)
-            bsplines = self.branch_data(attr, branch_ids)
-        bsplines = [b.data for b in bsplines]
-
-        if fill:
-
-            def fill_bspline(b_id: np.int_, bspline: BSpline) -> BSpline:
-                tips_yx = self.node_coord(self.parent_graph.branch_list[b_id])
-                return bspline.interpolate(tips_yx[0], tips_yx[1], smoothing=0.5)
-
-            bsplines = [fill_bspline(b, d) for b, d in zip(branch_ids, bsplines, strict=True)]
-
-        return bsplines[0] if is_single else bsplines
-
-    ####################################################################################################################
-    #  === GRAPH MANIPULATION ===
-    ####################################################################################################################
-    def _reindex_nodes(self, new_node_index: Int1DArrayLike) -> None:
-        """Reindex the nodes in the graph.  # noqa: E501
-
-        Parameters
-        ----------
-        node_index : np.ndarray
-            The new index of the nodes: node_index[old_index] = new_index or -1 if the node should be removed.
-        """
-        self._node_coord = reorder_array(self._node_coord, new_node_index)
-
-    def _append_nodes(self, node_coords: PointArrayLike) -> None:
-        """Append new nodes to the graph.
-
-        Parameters
-        ----------
-        node_coords : np.ndarray
-            The coordinates of the new nodes to append.
-        """
-        self._node_coord = np.vstack([self._node_coord, as_points(node_coords)]).view(PointArray)
-
-    def _drop_nodes(self, node_ids: Int1DArray):
-        """Remove nodes from the graph.
-
-        Parameters
-        ----------
-        node_ids : np.ndarray
-            The ids of the nodes to remove.
-        """
-        self._node_coord = np.delete(self._node_coord, node_ids, axis=0).view(PointArray)
-
-    def _merge_nodes(self, cluster: Int1DArray, weight: Float1DArray | None = None):
-        """Merge the nodes of a cluster into a single node.
-
-        Parameters
-        ----------
-        cluster : np.ndarray
-            The indices of the nodes to merge.
-        weight : np.ndarray, optional
-            The weights of the nodes to merge.
-        """
-        if weight is None:
-            weight = np.ones(len(cluster), dtype=np.float64)
-        else:
-            if (weight_total := np.sum(weight)) == 0:
-                weight = np.ones(len(cluster)) / len(cluster)
-            else:
-                weight /= weight_total
-
-        new_node = np.sum(weight[:, None] * self.node_coord(cluster), axis=0)
-        self._node_coord[cluster[0]] = new_node
-
-    def _reindex_branches(self, new_branch_index: Int1DArray) -> None:
-        """Reindex the branches in the graph.
-
-        Parameters
-        ----------
-        branch_index : np.ndarray
-            The new index of the branches. branch_index[old_index] = new_index or -1 if the branch should be removed.
-        """
-        inverted_index = invert_lookup(new_branch_index)
-        self._branch_curve = [self._branch_curve[i] for i in inverted_index]
-        self._branch_data_dict = {k: [v[i] for i in inverted_index] for k, v in self._branch_data_dict.items()}
-
-    def _append_nodes_and_branches(self, other: VGeometricData, apply_domain: bool = True):
-        """Append nodes and branches from another graph to the current graph.
-
-        Parameters
-        ----------
-        other : VBranchGeoData
-            The other graph to append branches from.
-        branch_id : np.ndarray | None, optional
-            The ids of the branches to append, by default None (all branches are appended).
-        """
-
-        if apply_domain:
-            other = other.transform(warped_domain=self.domain)
-
-        # Append nodes
-        self._node_coord = np.concatenate([self._node_coord, other._node_coord]).view(PointArray)
-
-        # Append branches
-        self._branch_curve += other._branch_curve
-        for attr_name, attr_data in self._branch_data_dict.items():
-            if attr_name in other._branch_data_dict:
-                attr_data += other._branch_data_dict[attr_name]
-            else:
-                # Ensure the attribute is registered
-                attr_data += [self._branches_attrs_descriptors[attr_name].empty] * len(other._branch_curve)
-
-        if INTEGRITY_CHECK:
-            self.check_integrity()
-
-    def _append_empty_branches(self, n: int):
-        """Append empty branches to the graph geometry data.
-
-        Parameters
-        ----------
-        n : int
-            The number of branches to add.
-        """
-        self._branch_curve += [EMPTY_CURVE] * n
-
-        for attr_name, attr in self._branch_data_dict.items():
-            empty = self._branches_attrs_descriptors[attr_name].empty
-            attr += [empty] * n
-        if INTEGRITY_CHECK:
-            self.check_integrity()
-
-    def _append_branch_duplicates(self, branches_id: Int1DArrayLike, new_branches_id: Int1DArrayLike):
-        """Append duplicates of the branches to the graph geometry data.
-
-        Parameters
-        ----------
-        branches_id : npt.ArrayLike[int]
-            The ids of the branches to duplicate.
-        """
-        branches_id = np.atleast_1d(branches_id).flatten().astype(int)
-        new_branches_id = np.atleast_1d(new_branches_id).flatten().astype(int)
-        assert len(branches_id) == len(new_branches_id), "Invalid number of new branches ids."
-
-        if INTEGRITY_CHECK:
-            self.check_integrity(ignore_parent_data=True)
-
-        B = len(self._branch_curve)
-        assert (bmin := branches_id.min()) >= 0, f"Invalid branches index: {bmin}"
-        assert (bmax := branches_id.max()) < B, f"Invalid branches index: {bmax} (branches count: {B})"
-        unique_new_ids = np.unique(new_branches_id)
-        if (
-            len(unique_new_ids) != len(new_branches_id)
-            or unique_new_ids[0] != B
-            or unique_new_ids[-1] != B + len(new_branches_id) - 1
-        ):
-            # TODO: switch to sparse indexing
-            raise NotImplementedError("Invalid new branches ids.")
-        new_ids = new_branches_id - B
-        self._branch_curve += [self._branch_curve[branches_id[i]] for i in new_ids]
-
-        for attr in self._branch_data_dict.values():
-            attr += [attr_v.copy() if (attr_v := attr[branches_id[i]]) is not None else None for i in new_ids]
-
-        if INTEGRITY_CHECK:
-            self.check_integrity()
-
-    def _merge_branches(self, consecutive_branches: Int1DArray):
-        """Merge consecutive branches into a single branch.
-
-        Parameters
-        ----------
-        consecutive_branches : np.ndarray
-            The indices of the branches to merge.
-        """  # noqa: E501
-
-        if INTEGRITY_CHECK:
-            self.check_integrity()
-
-        branch0 = consecutive_branches[0]
-
-        branches_curve = self.branch_curve(consecutive_branches)
-        not_none_branches_curve = [b for b in branches_curve if b is not EMPTY_CURVE and b is not None]
-        if len(not_none_branches_curve):
-            self._branch_curve[branch0] = readonly(np.concatenate(not_none_branches_curve))
-
-        ctx = self._geodata_edit_ctx(branch0)
-        ctx = ctx.set_info(curves=branches_curve)
-        for attr_name, attr_data in self._branch_data_dict.items():
-            attr_type = self._branches_attrs_descriptors[attr_name].geo_type
-            if any(attr_data[b] is not None for b in consecutive_branches):
-                attr_data[branch0] = attr_type.merge(
-                    [attr_data[branch_id] for branch_id in consecutive_branches], ctx.set_name(attr_name)
-                )
-
-        if INTEGRITY_CHECK:
-            self.check_integrity()
-
-    def _split_branch[N: int](
-        self,
-        branch_id: int,
-        split_curve_ids: Float1DArray[N] | Int1DArray[N],
-        split_coord: PointArray[N] | None,
-        new_branch_ids: Int1DArray[N],
-        new_node_ids: Int1DArray[N],
-    ):
-        """Split a branch into two branches at a given position.
-
-        Parameters
-        ----------
-        branch_id : int
-            The graph index of the branch to split.
-
-        split_curve_ids : Float1DArray[N] | Int1DArray[N]
-            The the curve index where the branch must be splitted as an array of shape (N,). The values are either the index of the curve point or the relative position along the curve (between 0 and 1).
-
-        split_coord : IntPointArray[N] | None
-            The position where the split nodes should be added as an array of shape (N, 2).
-            If None, the split position is inferred from the curve.
-
-        new_branch_ids : Int1DArray[N]
-            The ids of the new branches as an array of shape (N,).
-
-        new_node_ids : Int1DArray[N]
-            The ids of the new nodes as an array of shape (N,).
-
-        """  # noqa: E501
-        if len(new_branch_ids) == 0:
-            return
-        assert len(split_curve_ids) == len(new_branch_ids), (
-            f"Invalid number of new branch ids. (Got {len(new_branch_ids)} but expected {len(split_curve_ids)})"
-        )
-        assert len(split_curve_ids) == len(new_node_ids), (
-            f"Invalid number of new node ids. (Got {len(new_node_ids)} but expected {len(split_curve_ids)})"
-        )
-
-        curve = self.branch_curve(branch_id)
-
-        assert split_curve_ids.ndim == 1, "Invalid split positions."
-        n_splits = len(split_curve_ids)
-
-        if split_coord is not None:
-            assert split_coord.shape == (n_splits, 2), "Invalid split coordinates."
-
-        # === Split the curves ===
-        if len(curve) == 0:
-            split_bin = [0 for _ in range(n_splits + 2)]
-            new_curves = [IntPointArray.empty() for _ in range(n_splits + 1)]
-
-            nodes = self.parent_graph.branch_list[branch_id]
-            n1, n2 = self.node_coord(nodes)
-            if split_coord is None:
-                a = np.linspace(0, 1, n_splits + 2, endpoint=True)[1:-1, None]
-                explicit_split_coord = a * n1[None, :] + (1 - a) * n2[None, :]
-            else:
-                explicit_split_coord = split_coord
-        else:
-            #: The indices in the curve where it should be splitted (including the start and last index of the curve)
-            split_bin = [0]
-            for split_pos in split_curve_ids:
-                if 0 < split_pos < 1:
-                    split_pos = int(split_pos * len(curve))
-                split_bin.append(int(split_pos))
-            split_bin.append(len(curve))
-            new_curves = [curve[start_id:end_id] for start_id, end_id in itertools.pairwise(split_bin)]
-            explicit_split_coord = curve[split_bin[1:-1]] if split_coord is None else split_coord
-
-        # === Split the curve and add new curves ===
-        self._branch_curve[branch_id] = new_curves[0]
-        self._branch_curve.extend(new_curves[1:])
-
-        # === Add the new nodes ===
-        self._node_coord = np.concatenate([self._node_coord, as_points(explicit_split_coord)]).view(PointArray)
-
-        # === Split the branch geo data ===
-        ctx = self._geodata_edit_ctx(branch_id)
-        ctx.info["new_curves"] = new_curves
-        for attr_name, attr_data in self._branch_data_dict.items():
-            attr = attr_data[branch_id]
-            if attr is not None:
-                branch_attrs = attr.split(split_bin, ctx.set_name(attr_name))
-                assert len(branch_attrs) == len(new_branch_ids) + 1, "Invalid number of attributes after split."
-                self._branch_data_dict[attr_name][branch_id] = branch_attrs[0]
-                self._branch_data_dict[attr_name].extend(branch_attrs[1:])
-            else:
-                desc = self._fetch_branch_data_descriptor(attr_name)
-                self._branch_data_dict[attr_name].extend([desc.empty] * (len(new_branch_ids)))
-
-        if INTEGRITY_CHECK:
-            self.check_integrity(ignore_parent_data=True)
-
-    def _flip_branch_direction(self, branch_id: Int1DArrayLike) -> None:
-        """Swap the direction of a branch.
-
-        Parameters
-        ----------
-        branch_id : int | np.ndarray
-            The id of the branch to swap.
-        """
-        branch_id = as_int_1d(branch_id)
-
-        if INTEGRITY_CHECK:
-            self.check_integrity()
-
-        for b in branch_id:
-            ctx = self._geodata_edit_ctx(int(b))
-            branch_curve = self._branch_curve[b]
-            if branch_curve is not None:
-                flipped_curve = readonly(np.flip(branch_curve, axis=0))
-                self._branch_curve[b] = flipped_curve
-            for attr_name, attr_data in self._branch_data_dict.items():
-                attr = attr_data[b]
-                if attr is not None:
-                    attr_data[b] = attr.flip(ctx.set_name(attr_name))
-
-        if INTEGRITY_CHECK:
-            self.check_integrity()
-
-    def check_integrity(
-        self,
-        ignore_parent_data=False,
-        on_error: Literal["raise", "warn", "report"] | None = None,
-        stacklevel: int = 1,
-    ) -> CheckReport:
-        """Check the integrity of the geometric fields."""
-
-        check_parent = not ignore_parent_data and self._parent_graph is not None
-        if on_error is None:
-            if INTEGRITY_CHECK is False:
-                return CheckReport()
-            on_error = INTEGRITY_CHECK or "report"
-        report = CheckReport(on_error=on_error, stacklevel=stacklevel + 1)
-
-        # === NODES CHECK ===
-        if check_parent and self._node_coord.shape[0] != self.parent_graph.node_count:
-            report.log_error(
-                "Geometric Data",
-                f"Invalid nodes count: {self._node_coord.shape[0]} (expected: {self.parent_graph.node_count})",
-            )
-        if (np.diff(self._node_coord[np.lexsort(self._node_coord.T)], axis=0) == 0).all(axis=1).any():
-            report.log_error(
-                "Geometric Data",
-                "The geometric data contains duplicated nodes coordinates.",
-            )
-
-        # === BRANCHES CURVES CHECK ===
-        for i, c in enumerate(self._branch_curve):
-            if not c.ndim == 2 or c.shape[1] != 2:
-                report.log_error("Geometric Data", f"Invalid curve shape for branch {i}: {c.shape} (expected: (n, 2))")
-
-        if check_parent and len(self._branch_curve) != self.parent_graph.branch_count:
-            report.log_error(
-                "Geometric Data",
-                f"Invalid number of branches curves: {len(self._branch_curve)} "
-                f"(expected: {self.parent_graph.branch_count})",
-            )
-
-        # === BRANCH GEOMETRIC DATA CHECK ===
-        for attr_name, attr in self._branches_attrs_descriptors.items():
-            attr_data = self._branch_data_dict[attr_name]
-            if check_parent and len(attr_data) != self.parent_graph.branch_count:
-                report.log_error(
-                    "Geometric Data",
-                    f"Invalid number of branches for attribute '{attr_name}': {len(attr_data)} "
-                    f"(expected: {self.parent_graph.branch_count})",
-                )
-
-            for i, data in enumerate(attr_data):
-                if data is None:
-                    report.log_error(
-                        "Geometric Data",
-                        f"Missing attribute '{attr_name}' for branch {i}.",
-                    )
-                    continue
-                ctx = self._geodata_edit_ctx(i, attr_name)
-                is_invalid = data.is_invalid(ctx=ctx)
-                if is_invalid:
-                    report.log_error(
-                        "Geometric Data", f"Invalid attribute data '{attr_name}' for branch {i}.", is_invalid
-                    )
-
-        return report
-
-    def clear_branch_gdata(self, branch_id: Int1DArrayLike) -> None:
-        """Clear the geometric data of a branch.
-
-        Parameters
-        ----------
-        branch_id : Int1DArrayLike
-            The index of the branch(es) to clear.
-
-        """
-        branch_id = as_int_1d(branch_id)
-        for b in branch_id:
-            self._branch_curve[b] = EMPTY_CURVE
-        for attr_name, attr in self._branches_attrs_descriptors.items():
-            attr_data = self._branch_data_dict[attr_name]
-            for b in branch_id:
-                attr_data[b] = attr.empty
-
-    def clear_attribute(
-        self, *attr: VBranchGeoDataKey, all_except: VBranchGeoDataKey | Iterable[VBranchGeoDataKey] | None = None
-    ) -> None:
-        """Clear a geometric attribute from all branches.
-
-        Parameters
-        ----------
-        attr_name : VBranchGeoDataKey | Iterable[VBranchGeoDataKey]
-            The name of the attribute(s) to clear.
-        """
-        attr_ = set(attr)
-        if len(attr) == 0 and all_except is not None:
-            attr_ = set(self._branch_data_dict.keys())
-        if all_except is not None:
-            attr_ -= {all_except} if VBranchGeoData.isinstance_key(all_except) else set(all_except)
-        attr_ &= set(self._branch_data_dict.keys())
-
-        for name in attr_:
-            self._remove_branch_data(name)
-
-    def transform(
-        self,
-        projection: Transform | None = None,
-        *,
-        warped_domain: IntRect | Literal["full", "same"] = "full",
-        inplace: bool = False,
-    ) -> VGeometricData:
-        """Apply a transformation to the geometric data.
-
-        All branch geometric attributes that can't be transformed will be removed.
-
-        Parameters
-        ----------
-        transform : FundusProjection
-            The transformation to apply.
-
-        warped_domain : Rect or 'full' or 'same', optional
-            The domain to use for the warped coordinates. If 'full' (by default), the full domain of the projection is used. If 'same', the same domain as the original coordinates is used. If a Rect is given, it is used as the domain for the warped coordinates.
-
-        inplace : bool, optional
-            If True, apply the transformation in place, by default False.
-
-        Returns
-        -------
-        VGeometricData
-            The transformed geometric data.
-        """  # noqa: E501
-        if not inplace:
-            self = self.copy()
-        if projection is None:
-            projection = IdentityTransform()
-        if warped_domain == "full":
-            new_domain = projection.transform_domain(self._domain)
-        elif warped_domain == "same":
-            new_domain = self._domain
-        else:  # warped_domain is a Rect
-            new_domain = warped_domain
-
-        projection = Translation(self._domain.top_left) @ projection @ Translation(-new_domain.top_left)
-        self._domain = new_domain.as_positive_size()
-
-        all_curves = IntPointArray.concatenate(self._branch_curve)
-        all_curves_transformed = projection.transform(all_curves)
-
-        self._node_coord = projection.transform(self._node_coord)
-        start_idx = 0
-        for branch_id, curve in enumerate(self._branch_curve):
-            if curve is None or len(curve) == 0:
-                continue
-
-            prev_curve_delta_d = np.linalg.norm(np.diff(curve, axis=0), axis=1)
-            curve = all_curves_transformed[start_idx : start_idx + len(curve)]
-            new_curve_delta_d = np.linalg.norm(np.diff(curve, axis=0), axis=1)
-
-            if new_curve_delta_d.shape[0] != 0:
-                local_scale = new_curve_delta_d / (prev_curve_delta_d + 1e-8)
-                local_scale = np.concatenate([local_scale[:1], local_scale, local_scale[-1:]])
-                local_scale = (local_scale[1:] + local_scale[:-1]) / 2
-            else:
-                local_scale = np.ones(len(curve), dtype=np.float64)
-            curve = curve.round()
-
-            if not isinstance(projection, Translation):
-                _: tuple[IntPairArray, Int1DArray] = remove_consecutive_duplicates(curve, return_index=True)  # type: ignore
-                cleaned_curve, new_id = _
-                if np.all(new_id == np.arange(len(new_id))):
-                    cleaned_curve, new_id = curve, None
-            else:
-                cleaned_curve, new_id = curve, None
-
-            ctx = self._geodata_edit_ctx(branch_id)
-            ctx = ctx.set_info(local_scale=local_scale, transformed_curve=curve)
-
-            for attr_name, attr in ctx.geodata_attrs.items():
-                try:
-                    ctx_attr = ctx._replace(attr_name=attr_name)
-                    attr = attr.transform(projection, ctx_attr)
-                    if new_id is not None:
-                        attr = attr.resample(new_id, ctx_attr)
-                    self._branch_data_dict[attr_name][branch_id] = attr
-                except NotImplementedError:
-                    self._remove_branch_data(attr_name)
-                    break
-
-            self._branch_curve[branch_id] = readonly(as_int_points(cleaned_curve))
-            start_idx += len(curve)
-
-        return self
-
-    def resample_branch_curve(self, branch_id: int, idx: npt.NDArray[np.int_]) -> None:
-        """Resample a branch curve to only keep the points at the given indices.
-
-        Parameters
-        ----------
-        branch_id : int
-            The id of the branch to resample.
-
-        idx : npt.NDArray[np.int_]
-            The indices of the points to keep.
-        """
-        curve = self._branch_curve[branch_id][idx, :]
-        ctx = self._geodata_edit_ctx(branch_id)
-        for attr_name, attr in ctx.geodata_attrs.items():
-            ctx_attr = ctx._replace(attr_name=attr_name)
-            self._branch_data_dict[attr_name][branch_id] = attr.resample(idx, ctx_attr)
-        self._branch_curve[branch_id] = curve
-
-    def sample_branch_curves(self, n_points: int) -> None:
-        """Resample all branch curves to have a fixed number of points.
-
-        Parameters
-        ----------
-        n_points : int
-            The number of points to sample each branch curve to.
-        """
-        for branch_id, curve in enumerate(self._branch_curve):
-            if (N := len(curve)) <= n_points:
-                continue
-            ids = np.linspace(0, N - 1, n_points, endpoint=True, dtype=np.int_)
-            self.resample_branch_curve(branch_id, ids)
-
-    ####################################################################################################################
-    #  === VISUALISATION TOOLS ===
-    ####################################################################################################################
-    def jppype_bspline_tangent(
-        self, bspline_name: VBranchGeoDataKey = VBranchGeoData.Fields.BSPLINE, scaling=1, normalize=False
+    def jppype_bspline_tangent[T: VBranchBSpline](
+        self, bspline_name: VBranchGeoKey = Keys.BSPLINE, scaling: float = 1, normalize=False
     ):
         from jppype.layers import LayerQuiver
         from jppype.utils.geometric import Rect as JPP_Rect
@@ -2131,9 +1880,9 @@ class VGeometricData:
 
     def jppype_branch_tip_tangent(
         self,
-        attr: VBranchGeoDataKey = VBranchGeoData.Fields.TIPS_TANGENT,
-        scaling=1,
-        normalize=False,
+        attr: VBranchGeoKey = Keys.TIPS_TANGENT,
+        scaling: float = 1,
+        normalize: bool = False,
         invert_direction: bool | npt.NDArray[np.bool_] | Literal["tree"] | None = None,
         show_only: npt.NDArray[np.bool_] | Literal["endpoints", "junctions"] | None = None,
     ):
@@ -2142,7 +1891,7 @@ class VGeometricData:
         Parameters
         ----------
         attr : str, optional
-            The name of the attribute containing the tangent data, by default VBranchGeoData.Fields.TIPS_TANGENT
+            The name of the attribute containing the tangent data, by default VGeoData.Keys.TIPS_TANGENT
 
         scaling : float, optional
             The factor by which the tangent vectors are to be scaled, by default 1.
@@ -2211,18 +1960,6 @@ class VGeometricData:
                 tail_p = curve[0]
                 head_p = curve[-1]
 
-            # tail_to_head = (head_p - tail_p).astype(float)
-            # tail_to_head /= np.linalg.norm(tail_to_head)
-            # if tangent is None:
-            #     tail_t = tail_to_head
-            #     head_t = -tail_t
-            # else:
-            #     tangent = tangent.data
-            #     tail_t, head_t = tangent[0], tangent[-1]
-            #     if np.isnan(tail_t).any() or np.sum(tail_t) == 0:
-            #         tail_t = tail_to_head
-            #     if np.isnan(head_t).any() or np.sum(head_t) == 0:
-            #         head_t = -tail_to_head
             tail_t, head_t = tangent
             if invert_direction is not None and invert_direction is not False:
                 if invert_direction is True:

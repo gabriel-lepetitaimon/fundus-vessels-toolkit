@@ -11,7 +11,7 @@ from fundus_toolkits import AVLabel, FundusData
 from ..pipelines.seg_to_graph import SegToGraph
 from ..utils.cluster import cluster_by_distance, reduce_clusters
 from ..utils.math import extract_splits, quantized_higher
-from ..vascular_data_objects import BranchIndicesLike, VBranchGeoData, VGraph, VTree
+from ..vascular_data_objects import BranchIndicesLike, VGeoData, VGraph, VTree
 from .graph_simplification import simplify_passing_nodes
 
 
@@ -33,21 +33,21 @@ def assign_av_label(
 
     if av_map is None:
         try:
-            av_map = graph.geometric_data().fundus_data.av  # type: ignore
+            av_map = graph.geodata.fundus_data.av  # type: ignore
         except AttributeError:
             raise ValueError("The AV map is not provided and cannot be found in the geometric data.") from None
     elif isinstance(av_map, FundusData):
         av_map = av_map.av
 
-    geodata = graph.geometric_data()
+    geodata = graph.geodata
     # === Split branches with high curvature ===
-    if split_high_curvature and geodata.has_branch_data(VBranchGeoData.Fields.CURVATURES):
-        curvatures = geodata.branch_data(VBranchGeoData.Fields.CURVATURES)
+    if split_high_curvature and geodata.has_branch_data(VGeoData.Keys.CURVATURES):
+        curvatures = geodata.branch_data(VGeoData.Keys.CURVATURES)
         splits = []
         for b in range(graph.branch_count):
-            if curvatures[b] is None or len(curvatures[b].data) < 10:
+            if len(curvatures[b]) < 10:
                 continue
-            curv = abs(curvatures[b].data).astype(np.float64)
+            curv = abs(curvatures[b]).astype(np.float64)
             b_splits = quantized_higher(curv, split_high_curvature, medfilt_size=5)
             if len(b_splits) > 0:
                 splits.append((b, b_splits))
@@ -66,7 +66,7 @@ def assign_av_label(
         if not np.issubdtype(branch_curve.dtype, np.integer):
             branch_curve = np.round(branch_curve).astype(int)
         # 0. Check the AV labels under each pixel of the skeleton and boundaries of the branch
-        branch_bound_attr = branch.geodata(VBranchGeoData.Fields.BOUNDARIES)
+        branch_bound_attr = branch.geodata(VGeoData.Keys.BOUNDARIES)
         assert branch_bound_attr is not None
         bound = branch_bound_attr.data
         valid_bound = np.array([geodata.domain.contains(b) for b in bound], dtype=bool)
@@ -156,7 +156,7 @@ def assign_av_label(
 
                     # Filter branch whose tangents are not aligned with the branch main directions
                     both_curve = branch.curve()
-                    both_t = branch.geodata(VBranchGeoData.Fields.TANGENTS, geodata).data
+                    both_t = branch.geodata(VGeoData.Keys.TANGENTS, geodata).data
                     invalid_branches = []
                     for b in g.branches():
                         if (b_curve := b.curve()).shape[0] == 0:
@@ -164,7 +164,7 @@ def assign_av_label(
                             continue
                         D = np.linalg.norm(both_curve[None, :, :] - b_curve[:, None, :], axis=2)
                         closest_points = np.argmin(D, axis=1)
-                        b_t_attr = b.geodata(VBranchGeoData.Fields.TANGENTS)
+                        b_t_attr = b.geodata(VGeoData.Keys.TANGENTS)
                         assert b_t_attr is not None
                         b_t = b_t_attr.data
                         cos_sim = np.einsum("ij,ij->i", both_t[closest_points], b_t).mean()
@@ -378,13 +378,13 @@ def assign_av_label_centerline(
 
     geodata = graph.geometric_data()
     # === Split branches with high curvature ===
-    if split_high_curvature and geodata.has_branch_data(VBranchGeoData.Fields.CURVATURES):
-        curvatures = geodata.branch_data(VBranchGeoData.Fields.CURVATURES)
+    if split_high_curvature and geodata.has_branch_data(VGeoData.Keys.CURVATURES):
+        curvatures = geodata.branch_data(VGeoData.Keys.CURVATURES)
         splits = []
         for b in range(graph.branch_count):
-            if curvatures[b] is None or len(curvatures[b].data) < 10:
+            if len(curvatures[b]) < 10:
                 continue
-            curv = abs(curvatures[b].data).astype(np.float64)
+            curv = abs(curvatures[b]).astype(np.float64)
             b_splits = quantized_higher(curv, split_high_curvature, medfilt_size=5)
             if len(b_splits) > 0:
                 splits.append((b, b_splits))
@@ -397,8 +397,8 @@ def assign_av_label_centerline(
     graph.branch_attr[av_attr] = default_label
     branches_av_attr = graph.branch_attr[av_attr]
     calibres = None
-    if geodata.has_branch_data(VBranchGeoData.Fields.CALIBRES):
-        calibres = geodata.branch_data(VBranchGeoData.Fields.CALIBRES)
+    if geodata.has_branch_data(VGeoData.Keys.CALIBRES):
+        calibres = geodata.branch_data(VGeoData.Keys.CALIBRES)
     for branch in graph.branches():
         branch_curve = branch.curve()
         if len(branch_curve) <= 2:
@@ -408,8 +408,8 @@ def assign_av_label_centerline(
         # 0. Check the AV labels under each pixel of the skeleton
         branch_av = av_map[branch_curve[:, 0], branch_curve[:, 1]]  # type: ignore
         min_length = min_branch_length
-        if calibres is not None and (c := calibres[branch.id]) is not None:
-            min_length = min(min_length, max(np.ceil(c.data.min()), 1))
+        if calibres is not None and not np.isnan(c := calibres[branch.id]).all():
+            min_length = min(min_length, max(np.ceil(np.nanmin(c)), 1))
         if split_av_branch and len(branch_curve) > min_length:
             # 2. Split the branch into artery and veins sections
             _, n_art, n_vei, n_both, n_unk = np.bincount(branch_av, minlength=5)[:5]
@@ -571,11 +571,8 @@ def split_av_graph_by_subtree(
     vei_branches = tree.as_branch_ids(tree.branch_attr[av_attr] == AVLabel.VEI)
     geodata = tree.geometric_data()
 
-    if geodata.has_branch_data(VBranchGeoData.Fields.CALIBRES):
-        total_calibres = [
-            c.data[np.isfinite(c.data)].sum() if c is not None else 0
-            for c in geodata.branch_data(VBranchGeoData.Fields.CALIBRES)
-        ]
+    if geodata.has_branch_data(VGeoData.Keys.CALIBRES):
+        total_calibres = [np.nansum(c, initial=0) for c in geodata.branch_data(VGeoData.Keys.CALIBRES)]
     else:
         total_calibres = geodata.branch_arc_length()
     total_calibres = np.array(total_calibres)

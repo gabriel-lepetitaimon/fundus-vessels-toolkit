@@ -25,7 +25,7 @@ from ..utils import if_none
 from ..utils.cluster import cluster_by_distance, iterative_reduce_clusters, reduce_clusters
 from ..utils.dataclass import UpdateableDataclass
 from ..utils.lookup_array import create_removal_lookup, invert_lookup
-from ..vascular_data_objects import VBranchGeoData, VGraph
+from ..vascular_data_objects import VGeoData, VGraph
 from ..vascular_data_objects.vgraph import BranchIndicesLike, NodeIndicesLike
 from .geometry_parsing import derive_tips_geometry_from_curve_geometry
 
@@ -50,8 +50,8 @@ class ReconnectEndpointsArg(UpdateableDataclass):
     max_angle: float = 30
     intercept_snapping_distance: float = 20
     endpoints_to_endpoints_max_distance: float | None = None
-    tangent: VBranchGeoData.Key | npt.NDArray[np.float64] = VBranchGeoData.Fields.TIPS_TANGENT
-    bspline: VBranchGeoData.Key = VBranchGeoData.Fields.BSPLINE
+    tangent: VGeoData.Key | npt.NDArray[np.float64] = VGeoData.Keys.TIPS_TANGENT
+    bspline: VGeoData.Key = VGeoData.Keys.BSPLINE
 
 
 @dataclass
@@ -570,7 +570,7 @@ def simplify_passing_nodes[T: VGraph](
         min_angle:
             Under this minimum angle (in degrees) between the two branches connected to a passing node, the node is considered as a junction and is not removed.
 
-            (Require the terminaison tangents field in `VBranchGeoData`)
+            (Require the terminaison tangents field in `VGeoData`)
 
         with_same_branch_attr:
             If not None, the nodes are merged only if they have the same attribute.
@@ -606,7 +606,7 @@ def simplify_passing_nodes[T: VGraph](
     idirs = idirs[fusable]
 
     # === Filter out nodes with a too small angle between their two incident branches ===
-    if min_angle > 0 and graph.geometric_data().has_branch_data(VBranchGeoData.Fields.TANGENTS):
+    if min_angle > 0 and graph.geometric_data().has_branch_data(VGeoData.Keys.TANGENTS):
         derive_tips_geometry_from_curve_geometry(graph, tangent=True, inplace=True)
 
         geo_data = graph.geometric_data()
@@ -650,7 +650,7 @@ def find_facing_endpoints(
     max_distance: float = 100,
     max_angle: float = 30,
     filter: Literal["closest", "exclusive"] | None = "exclusive",
-    tangent: VBranchGeoData.Key = VBranchGeoData.Fields.TIPS_TANGENT,
+    tangent: VGeoData.Key = VGeoData.Keys.TIPS_TANGENT,
 ):
     """
     Find pairs of endpoints that are facing each other.
@@ -669,7 +669,7 @@ def find_facing_endpoints(
     exclusive: bool
         If True, the endpoints are considered facing each other only if they are the closest to each other.
 
-    tangent: VBranchGeoData.Key | npt.NDArray[np.float64]
+    tangent: VGeoData.Key | npt.NDArray[np.float64]
         The tangent field to use to find the facing endpoints.
 
     Returns
@@ -789,7 +789,7 @@ def extend_topology(
         branch_curves = [torch.from_numpy(_).round().int() for _ in gdata.branch_curve()]
     branch_tangents = [
         torch.from_numpy(_.data).double() if _ is not None else torch.empty(0, 2)
-        for _ in gdata.branch_data(VBranchGeoData.Fields.TANGENTS)
+        for _ in gdata.branch_data(VGeoData.Keys.TANGENTS)
     ]
     branch_list = torch.from_numpy(graph.branch_list)
     nodes_yx = torch.from_numpy(gdata.node_coord())
@@ -859,7 +859,7 @@ def find_reconnection_candidates(
     ignore_endpoints: NodeIndicesLike | None = None,
     endpoint_ids: NodeIndicesLike | IntPairArrayLike | None = None,
     branch_ids: BranchIndicesLike | None = None,
-    tangent_key: VBranchGeoData.Key = VBranchGeoData.Fields.TIPS_TANGENT,
+    tangent_key: VGeoData.Key = VGeoData.Keys.TIPS_TANGENT,
 ) -> npt.NDArray[np.int_]:
     """
     Find potential reconnection candidates by intercepting the branches curve with ray emitted from end-points.
@@ -987,7 +987,7 @@ def find_facing_tips(
     tan_max_angle: float = 120,
     tan_to_hyp_max_angle: float = 90,
     pos_tolerance: float = 25,
-    tangent: VBranchGeoData.Key = VBranchGeoData.Fields.TIPS_TANGENT,
+    tangent: VGeoData.Key = VGeoData.Keys.TIPS_TANGENT,
     as_mask: Literal[False] = False,
 ) -> npt.NDArray[np.int_]: ...
 @overload
@@ -999,7 +999,7 @@ def find_facing_tips(
     tan_max_angle: float = 120,
     tan_to_hyp_max_angle: float = 90,
     pos_tolerance: float = 25,
-    tangent: VBranchGeoData.Key = VBranchGeoData.Fields.TIPS_TANGENT,
+    tangent: VGeoData.Key = VGeoData.Keys.TIPS_TANGENT,
     as_mask: Literal[True],
 ) -> npt.NDArray[np.bool_]: ...
 def find_facing_tips(
@@ -1010,7 +1010,7 @@ def find_facing_tips(
     tan_max_angle: float = 120,
     tan_to_hyp_max_angle: float = 90,
     pos_tolerance: float = 25,
-    tangent: VBranchGeoData.Key = VBranchGeoData.Fields.TIPS_TANGENT,
+    tangent: VGeoData.Key = VGeoData.Keys.TIPS_TANGENT,
     as_mask: bool = False,
 ) -> npt.NDArray[np.int_] | npt.NDArray[np.bool_]:
     """
@@ -1026,7 +1026,7 @@ def find_facing_tips(
     max_angle: float
         The maximum angle between the two tips tangents.
 
-    tangent: VBranchGeoData.Key | npt.NDArray[np.float64]
+    tangent: VGeoData.Key | npt.NDArray[np.float64]
         The tangent field to use to find the facing tips.
 
     Returns
@@ -1199,7 +1199,7 @@ def find_endpoints_branches_intercept_legacy(
     *,
     ignore_endpoints: npt.NDArray[np.int_] | None = None,
     omit_endpoints_to_endpoints: bool = False,
-    tangent: VBranchGeoData.Key | npt.NDArray[np.float64] = VBranchGeoData.Fields.TIPS_TANGENT,
+    tangent: VGeoData.Key | npt.NDArray[np.float64] = VGeoData.Keys.TIPS_TANGENT,
 ) -> tuple[npt.NDArray[np.int_], npt.NDArray[np.int_], npt.NDArray[np.float64]]:
     """
     Find candidates for reconnecting endpoints to their closest branch in the direction of their tangent.
@@ -1215,10 +1215,10 @@ def find_endpoints_branches_intercept_legacy(
     snap_intercept_distance: float
         The maximum distance between two point of intercept on the same branch. If two intercepts are closer than this distance, they are merged together.
 
-    tangent: VBranchGeoData.Key | npt.NDArray[np.float64]
+    tangent: VGeoData.Key | npt.NDArray[np.float64]
         The tangent field to use to find the intercepts.
 
-    bspline: VBranchGeoData.Key
+    bspline: VGeoData.Key
         The bspline field to use to find the intercepts.
 
     Returns
@@ -1367,8 +1367,8 @@ def reconnect_endpoints(
     endpoints_to_endpoints_max_distance: float | None = None,
     intercept_snapping_distance: float | None = None,
     max_angle: float | None = None,
-    tangent: VBranchGeoData.Key | npt.NDArray[np.float64] | None = None,
-    bspline: VBranchGeoData.Key | None = None,
+    tangent: VGeoData.Key | npt.NDArray[np.float64] | None = None,
+    bspline: VGeoData.Key | None = None,
     inplace=False,
 ) -> VGraph:
     """
@@ -1382,10 +1382,10 @@ def reconnect_endpoints(
         The maximum distance between an endpoint and the point of intercept on a branch, by default 100
     intercept_snapping_distance : float, optional
         The maximum distance between two point of intercept on the same branch. If two intercepts are closer than this distance, they are merged together, by default 30
-    tangent : VBranchGeoData.Key | npt.NDArray[np.float64], optional
-        The tangent field to use to find the intercepts, by default VBranchGeoData.Fields.TIPS_TANGENT
-    bspline : VBranchGeoData.Key, optional
-        The bspline field to use to find the intercepts, by default VBranchGeoData.Fields.BSPLINE
+    tangent : VGeoData.Key | npt.NDArray[np.float64], optional
+        The tangent field to use to find the intercepts, by default VGeoData.Keys.TIPS_TANGENT
+    bspline : VGeoData.Key, optional
+        The bspline field to use to find the intercepts, by default VGeoData.Keys.BSPLINE
     inplace : bool, optional
         If True, modify the graph in place, by default False
     Returns

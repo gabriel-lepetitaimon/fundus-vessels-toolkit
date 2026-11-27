@@ -25,7 +25,7 @@ from ...segment_to_graph.vbranch_digraph import VBranchDigraph
 from ...utils.nnet.experiment import ExpCfgBaseModel
 from ...utils.nnet.optuna import BoolDefaultValidator
 from ...utils.profiling import watch
-from ...vascular_data_objects import VBranchGeoData, VGraph, VGraphBranch, VTree
+from ...vascular_data_objects import VGeoData, VGraph, VGraphBranch, VTree
 
 
 class DeteriorationCfg(ExpCfgBaseModel):
@@ -268,7 +268,7 @@ def deteriorate_graph[T: VGraph](
     def fetch_calibre(b: VGraphBranch) -> float:
         if branch_length[b.id] == 0:
             return 0
-        cal = b.geodata(VBranchGeoData.Fields.CALIBRES)
+        cal = b.geodata(VGeoData.Keys.CALIBRES)
         return 0.0 if cal is None or len(cal.data) == 0 else cal.data.mean()
 
     branch_calibre = np.array([fetch_calibre(b) for b in graph.branches()])

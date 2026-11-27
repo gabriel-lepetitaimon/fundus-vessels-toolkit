@@ -23,9 +23,7 @@ from ..utils.math import curve_length
 from ..utils.numpy import Sparse2DAccessor, bit_invert, np_first_true, np_groupby_mean
 from ..utils.profiling import watch
 from ..utils.rasterization import rasterize_line, rasterize_topology
-from ..vascular_data_objects.vbranch_geodata import VBranchGeoData
-from ..vascular_data_objects.vgraph import VGraph
-from ..vascular_data_objects.vtree import VTree, VTreeBranch
+from ..vascular_data_objects import VGeoData, VGraph, VTree, VTreeBranch
 from .graph_simplification import extend_topology, simplify_passing_nodes
 
 
@@ -273,7 +271,7 @@ class TreeTopology:
         expand_labels_by: int = 0,
         bezier_interpolate: float = 0.5,
         fill_junctions: bool = True,
-        boundaries_field: VBranchGeoData.Key = VBranchGeoData.Fields.BOUNDARIES,
+        boundaries_field: VGeoData.Key = VGeoData.Keys.BOUNDARIES,
         sparse: bool = False,
         discard_tree: bool = False,
         crop_roi: IntRect | None = None,
@@ -321,7 +319,7 @@ class TreeTopology:
         expand_labels_by: int = 0,
         bezier_interpolate: float = 0.5,
         fill_junctions: bool = True,
-        boundaries_field: VBranchGeoData.Key = VBranchGeoData.Fields.BOUNDARIES,
+        boundaries_field: VGeoData.Key = VGeoData.Keys.BOUNDARIES,
         sparse: bool = False,
         discard_tree: bool = False,
         crop_roi: IntRect | None = None,
@@ -353,8 +351,8 @@ class TreeTopology:
 
         with watch("rasterize_cpp"):
             tangents = None
-            if geodata.has_branch_data(VBranchGeoData.Fields.TANGENTS):
-                tangents = geodata.branch_data(VBranchGeoData.Fields.TANGENTS)
+            if geodata.has_branch_data(VGeoData.Keys.TANGENTS):
+                tangents = geodata.branch_data(VGeoData.Keys.TANGENTS)
                 tangents = [_.data if _ is not None else np.empty((0, 2), dtype=np.float32) for _ in tangents]
 
             labels_map, topo_map, fuzzy_skeleton_map = rasterize_topology(
