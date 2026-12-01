@@ -17,6 +17,7 @@ dependencies = [
     'scipy',
     'pandas',
     'coloraide',
+    'rich',
 
     'pygmtools',
     'networkx>=3.1',
