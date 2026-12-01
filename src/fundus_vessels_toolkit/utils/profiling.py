@@ -3,7 +3,6 @@ from __future__ import annotations
 import sys
 from contextvars import ContextVar, Token
 from time import perf_counter
-from typing import Optional, overload
 
 from rich.console import Console
 
@@ -61,7 +60,6 @@ class ProfilerWatch:
     def pretty_print(self, name_length=None, parent_t: list[float] | None = None, depth: int | None = None):
         if depth is None:
             depth = self._max_depth()
-            print(depth)
         t = self.total_time - self._total_dt()
         if name_length is None:
             name_length = self._name_length()

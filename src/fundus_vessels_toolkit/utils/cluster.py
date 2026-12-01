@@ -1,4 +1,4 @@
-from typing import Iterable, List, Literal, Optional, Tuple, overload
+from typing import Iterable, Literal, Optional, overload
 
 import torch  # Required for cpp extension loading
 from glakit.geometry import Point
@@ -14,7 +14,7 @@ from .torch import TensorArray, to_torch
 
 def reduce_clusters(
     clusters: Iterable[Iterable[int]], drop_singleton=True, forbidden_edges: Iterable[tuple[int, int]] = ()
-) -> List[List[int]]:
+) -> list[list[int]]:
     """
     Reduce the number of clusters by merging clusters that share at least one element.
 
@@ -34,24 +34,25 @@ def reduce_clusters(
 
     Returns
     -------
-    List[List[int]]
+    list[list[int]]
         The reduced clusters.
     """  # noqa: E501
     clusters = [[int(_) for _ in c] for c in clusters]
     forbidden_edges = [(int(u), int(v)) for u, v in forbidden_edges]
-    return [c for c in solve_clusters_cpp(clusters, drop_singleton, -1, forbidden_edges) if len(c) > 0]
+    out = solve_clusters_cpp(clusters, drop_singleton, -1, forbidden_edges)
+    return [[int(_) for _ in c] for c in out if len(c) > 0]
 
 
 def iterative_reduce_clusters(
     edge_list: TensorArray, edge_weight: TensorArray, max_weight: float, drop_singletons: bool = True
-) -> List[List[int]]:
+) -> list[list[int]]:
     """
     Reduce the number of clusters by merging clusters that share at least one element.
     """
     clusters = iterative_reduce_clusters_cpp(
         to_torch(edge_list, dtype=torch.int), to_torch(edge_weight, dtype=torch.float), max_weight, drop_singletons
     )
-    return [list(_) for _ in clusters]
+    return [[int(_) for _ in c] for c in clusters]
 
 
 @overload
@@ -59,10 +60,10 @@ def remove_consecutive_duplicates(array: TensorArray, return_index: Literal[Fals
 @overload
 def remove_consecutive_duplicates(
     array: TensorArray, return_index: Literal[True]
-) -> Tuple[TensorArray, TensorArray]: ...
+) -> tuple[TensorArray, TensorArray]: ...
 def remove_consecutive_duplicates(
     array: TensorArray, return_index: bool = False
-) -> TensorArray | Tuple[TensorArray, TensorArray]:
+) -> TensorArray | tuple[TensorArray, TensorArray]:
     """
     Remove consecutive duplicates vectors in a tensor.
 
@@ -89,14 +90,14 @@ def remove_consecutive_duplicates(
 
 
 @overload
-def reduce_chains(chains: List[List[int]], *, return_index: Literal[False] = False) -> List[List[int]]: ...
+def reduce_chains(chains: list[list[int]], *, return_index: Literal[False] = False) -> list[list[int]]: ...
 @overload
 def reduce_chains(
-    chains: List[List[int]], *, return_index: Literal[True]
-) -> Tuple[List[List[int]], List[List[int]]]: ...
+    chains: list[list[int]], *, return_index: Literal[True]
+) -> tuple[list[list[int]], list[list[int]]]: ...
 def reduce_chains(
-    chains: List[List[int]], *, return_index: bool = False
-) -> List[List[int]] | Tuple[List[List[int]], List[List[int]]]:
+    chains: list[list[int]], *, return_index: bool = False
+) -> list[list[int]] | tuple[list[list[int]], list[list[int]]]:
     """
     Reduce the number of chains by merging chains that share at least one element.
 
@@ -113,28 +114,29 @@ def reduce_chains(
         chains, chains_id = solve_1d_chains_cpp(chains)
     except SystemError:
         raise ValueError("Chains must be non-overlapping.") from None
-    return (chains, chains_id) if return_index else chains
+    chains = [[int(_) for _ in c] for c in chains]
+    return (chains, [[int(_) for _ in c] for c in chains_id]) if return_index else chains
 
 
 def cluster_by_distance(
-    coords: TensorArray | List[Point],
+    coords: TensorArray | list[Point],
     max_distance: float,
-    edge_list: Optional[TensorArray | List[Tuple[int, int]]] = None,
+    edge_list: Optional[TensorArray | list[tuple[int, int]]] = None,
     inverted_edge_list: bool = False,
     iterative=False,
-) -> List[List[int]]:
+) -> list[list[int]]:
     """
     Cluster a set of coordinates by distance: all coordinates that are at most `max_distance` apart are in the same cluster.
 
     Parameters
     ----------
-    coords : List[Point] | np.ndarray
+    coords : list[Point] | np.ndarray
         The coordinates of the points to cluster.
 
     max_distance : float
         The maximum distance between points in the same cluster.
 
-    edge_list : torch.Tensor | List[Tuple[int, int]], optional
+    edge_list : torch.Tensor | list[tuple[int, int]], optional
         The edge list of the graph. If not provided, it will be computed from the coordinates. By default None.
 
     inverted_edge_list : bool, optional
@@ -145,7 +147,7 @@ def cluster_by_distance(
 
     Returns
     -------
-    List[List[int]]
+    list[list[int]]
         The clusters.
     """  # noqa: E501
     if isinstance(coords, list):
@@ -169,6 +171,7 @@ def cluster_by_distance(
     if iterative:
         if inverted_edge_list:
             raise ValueError("Iterative clustering does not support inverted edge lists.")
-        return iterative_cluster_by_distance_cpp(coords_tensor, max_distance, edge_list_tensor, True)
+        out = iterative_cluster_by_distance_cpp(coords_tensor, max_distance, edge_list_tensor, True)
     else:
-        return cluster_by_distance_cpp(coords_tensor, max_distance, edge_list_tensor, inverted_edge_list, True)
+        out = cluster_by_distance_cpp(coords_tensor, max_distance, edge_list_tensor, inverted_edge_list, True)
+    return [list(_) for _ in out]

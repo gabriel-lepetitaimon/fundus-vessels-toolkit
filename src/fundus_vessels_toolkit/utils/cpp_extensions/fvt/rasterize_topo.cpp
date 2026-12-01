@@ -637,8 +637,8 @@ torch::Tensor& rasterize_branch(const torch::Tensor& curveTensor, const torch::T
 
         IntPoint diff = nextP - p;
         if (diff.squaredNorm() <= 9) {
-            out[p.y][p.x] = fill_value;       // Draw the center point
-            for (int lr = 0; lr < 2; ++lr) {  // Iterate over left and right quads
+            if (p.is_inside(maxShape.y, maxShape.x)) out[p.y][p.x] = fill_value;  // Draw the center point
+            for (int lr = 0; lr < 2; ++lr) {                                      // Iterate over left and right quads
                 QuadIterator it(p, b[lr], nextB[lr], nextP, maxShape);
                 while (it.iter()) out[it.point().y][it.point().x] = fill_value;
             }

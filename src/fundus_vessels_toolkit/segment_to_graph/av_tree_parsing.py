@@ -64,12 +64,10 @@ def assign_av_label(
         if len(branch_curve) <= 2:
             continue
         if not np.issubdtype(branch_curve.dtype, np.integer):
-            branch_curve = np.round(branch_curve).astype(int)
+            branch_curve = branch_curve.round()
         # 0. Check the AV labels under each pixel of the skeleton and boundaries of the branch
-        branch_bound_attr = branch.geodata(VGeoData.Keys.BOUNDARIES)
-        assert branch_bound_attr is not None
-        bound = branch_bound_attr.data
-        valid_bound = np.array([geodata.domain.contains(b) for b in bound], dtype=bool)
+        bound = branch.geodata(VGeoData.Keys.BOUNDARIES)
+        valid_bound = geodata.domain.contains_point(bound).any(axis=1)
         if not np.all(valid_bound):
             # warnings.warn(f"Branch {branch.id} has invalid boundary points. They will be ignored.", stacklevel=1)
             branch_curve = branch_curve[valid_bound]
@@ -91,7 +89,7 @@ def assign_av_label(
         if split_av_branch and len(branch_curve) > 30:
             # 1. Assign artery or vein label if its the label of at least ratio_threshold of the branch pixels
             #    (excluding background pixels)
-            _, n_art, n_vei, n_both, n_unk = np.bincount(branch_av, minlength=5)[:5]
+            _, n_art, n_vei, n_both, n_unk = np.bincount(np.asarray(branch_av, dtype=int), minlength=5)[:5]
             n_threshold = (n_art + n_vei + n_both + n_unk) * split_av_threshold
             if n_art > n_threshold:
                 branches_av_attr[branch.id] = AVLabel.ART
@@ -111,7 +109,7 @@ def assign_av_label(
                 else:
                     branches_av_attr[branch.id] = next(iter(av_splits.values()))
         else:
-            _, n_art, n_vei, n_both, n_unk = np.bincount(branch_av, minlength=5)[:5]
+            _, n_art, n_vei, n_both, n_unk = np.bincount(np.asarray(branch_av, dtype=int), minlength=5)[:5]
             main_av_label = [AVLabel.ART, AVLabel.VEI, AVLabel.BOTH][np.argmax([n_art, n_vei, n_both])]
             branches_av_attr[branch.id] = main_av_label
 
@@ -149,14 +147,14 @@ def assign_av_label(
                 v_mask = (v_mask | both_mask) & branch_mask
 
                 # Parse both mask individually
-                def parse_graph(mask, branch):
+                def parse_graph(mask, branch, bbox):
                     # Parse topology
                     g = segToGraph(mask, simplify=False, parse_geometry=True)
                     g.geometric_data()._domain = bbox + geodata.domain.top_left
 
                     # Filter branch whose tangents are not aligned with the branch main directions
                     both_curve = branch.curve()
-                    both_t = branch.geodata(VGeoData.Keys.TANGENTS, geodata).data
+                    both_t = branch.geodata(VGeoData.Keys.TANGENTS)
                     invalid_branches = []
                     for b in g.branches():
                         if (b_curve := b.curve()).shape[0] == 0:
@@ -164,17 +162,15 @@ def assign_av_label(
                             continue
                         D = np.linalg.norm(both_curve[None, :, :] - b_curve[:, None, :], axis=2)
                         closest_points = np.argmin(D, axis=1)
-                        b_t_attr = b.geodata(VGeoData.Keys.TANGENTS)
-                        assert b_t_attr is not None
-                        b_t = b_t_attr.data
+                        b_t = b.geodata(VGeoData.Keys.TANGENTS)
                         cos_sim = np.einsum("ij,ij->i", both_t[closest_points], b_t).mean()
                         if -0.7 < cos_sim < 0.7:
                             invalid_branches.append(b.id)
                     g.delete_branch(invalid_branches, inplace=True)
                     return g
 
-                a_graph = parse_graph(a_mask, branch)
-                b_graph = parse_graph(v_mask, branch)
+                a_graph = parse_graph(a_mask, branch, bbox)
+                b_graph = parse_graph(v_mask, branch, bbox)
 
                 # If no branch were found leave the branch as both
                 if a_graph.is_empty() and b_graph.is_empty():
@@ -245,7 +241,6 @@ def propagate_av_labels(
     if not inplace:
         graph = graph.copy()
 
-    gdata = graph.geometric_data()
     graph.node_attr[av_attr] = AVLabel.UNK
     nodes_av_attr = graph.node_attr[av_attr]
     branches_av_attr = graph.branch_attr[av_attr]
@@ -256,7 +251,7 @@ def propagate_av_labels(
         for node in graph.nodes(nodes_av_attr == AVLabel.UNK):
             # list labels of the incident branches of the node
             n = node.degree
-            ibranches_av_count = np.bincount(branches_av_attr[node.adjacent_branch_ids], minlength=5)[1:5]
+            ibranches_av_count = np.bincount(branches_av_attr[node.adjacent_branch_ids].astype(int), minlength=5)[1:5]
             n_art, n_vei, n_both, n_unk = ibranches_av_count
 
             # 1. If all branches are arteries (resp. veins) color the node as artery (resp. vein)
@@ -269,7 +264,7 @@ def propagate_av_labels(
                 nodes_av_attr[node.id] = AVLabel.BOTH
 
             # 3. If the node connect exactly two branches and one is unknown,
-            #     propagate the label of the known branch to the node and the other branch
+            #    propagate the label of the known branch to the node and the other branch
             elif not only_label_nodes and n == 2 and n_unk == 1:
                 if passing_node_min_angle > 0:
                     # Check if the branches are forming an small angle
@@ -326,12 +321,12 @@ def propagate_av_labels(
         cluster_nodes = np.unique(graph.branch_list[cluster])
         ext_nodes = cluster_nodes[np.isin(cluster_nodes, np.delete(graph.branch_list, cluster).flatten())]
         ext_nodes_av = nodes_av_attr[ext_nodes]
-        n_art, n_vei, n_both, n_unk = np.bincount(ext_nodes_av, minlength=5)[1:5]
+        n_art, n_vei, n_both, n_unk = np.bincount(np.asarray(ext_nodes_av, dtype=int), minlength=5)[1:5]
         n = len(ext_nodes_av)
 
         # Fetch labels of the incident branches of the cluster
         cluster_av = sum((incoming_av.get(b, []) for b in cluster), [])
-        b_art, b_vei, b_both, b_unk = np.bincount(cluster_av, minlength=5)[1:5]
+        b_art, b_vei, b_both, b_unk = np.bincount(np.asarray(cluster_av, dtype=int), minlength=5)[1:5]
         b = len(cluster_av)
 
         cluster_label = AVLabel.UNK
@@ -412,7 +407,7 @@ def assign_av_label_centerline(
             min_length = min(min_length, max(np.ceil(np.nanmin(c)), 1))
         if split_av_branch and len(branch_curve) > min_length:
             # 2. Split the branch into artery and veins sections
-            _, n_art, n_vei, n_both, n_unk = np.bincount(branch_av, minlength=5)[:5]
+            _, n_art, n_vei, n_both, n_unk = np.bincount(np.asarray(branch_av, dtype=int), minlength=5)[:5]
             median_filter_size = median_filter_size or int(min_length * 2 - 1)
             av_splits = extract_splits(branch_av, medfilt_size=median_filter_size, min_size=min_length)
             if len(av_splits) > 1:
@@ -423,7 +418,7 @@ def assign_av_label_centerline(
             else:
                 branches_av_attr[branch.id] = next(iter(av_splits.values()))
         else:
-            _, n_art, n_vei, n_both, n_unk = np.bincount(branch_av, minlength=5)[:5]
+            _, n_art, n_vei, n_both, n_unk = np.bincount(np.asarray(branch_av, dtype=int), minlength=5)[:5]
             main_av_label = [AVLabel.ART, AVLabel.VEI, AVLabel.BOTH][np.argmax([n_art, n_vei, n_both])]
             branches_av_attr[branch.id] = main_av_label
 
@@ -742,13 +737,13 @@ def naive_infer_roots(
     visited_branches = np.zeros(graph.branch_count, dtype=bool)
 
     # === Utilities method ===
-    def list_adjacent_branches(node: int) -> tuple[npt.NDArray[np.int_], npt.NDArray[np.bool_]]:
+    def list_adjacent_branches(node: int) -> np.ndarray[tuple[Literal[2], int], np.dtype[np.int64]]:
         branches = np.argwhere(np.any(branch_list == node, axis=1)).flatten()
         return np.stack([branches, np.where(branch_list[branches, 0] == node, 1, 0)]).T
 
     ID, DIR = 0, 1
 
-    def list_direct_successors(branch: int) -> tuple[np.ndarray, np.ndarray]:
+    def list_direct_successors(branch: int) -> np.ndarray[tuple[Literal[2], int], np.dtype[np.int64]]:
         head_node = branch_list[branch, 1 if branch_dirs[branch] else 0]
         branches_id_dirs = list_adjacent_branches(head_node)
         branches_id_dirs = branches_id_dirs[branches_id_dirs[:, ID] != branch]
@@ -833,8 +828,8 @@ def naive_infer_roots(
 
             # 4'. For each successor, determine the best ancestor base on branch direction
             adj_branches = np.concatenate([ancestors, successors])
-            adj_dirs = np.concatenate([~acst_dirs, succ_dirs])
-            tangents = graph.geometric_data().tip_tangent(adj_branches, first_tip=adj_dirs)
+            adj_dirs = np.concatenate([~acst_dirs, succ_dirs], dtype=bool)
+            tangents = graph.geodata.tip_tangent(adj_branches, first_tip=adj_dirs)
             acst_tangents = -tangents[: len(ancestors)]
             succ_tangents = tangents[len(ancestors) :]
             cos_angles = np.sum(succ_tangents[:, None, :] * acst_tangents[None, :, :], axis=-1)

@@ -350,20 +350,16 @@ class TreeTopology:
         geodata = cleaned_tree.geometric_data()
 
         with watch("rasterize_cpp"):
-            tangents = None
-            if geodata.has_branch_data(VGeoData.Keys.TANGENTS):
-                tangents = geodata.branch_data(VGeoData.Keys.TANGENTS)
-                tangents = [_.data if _ is not None else np.empty((0, 2), dtype=np.float32) for _ in tangents]
+            # tangents = None
+            # if geodata.has_branch_data(VGeoData.Keys.TANGENTS):
+            #     tangents = geodata.branch_data(VGeoData.Keys.TANGENTS)
 
             labels_map, topo_map, fuzzy_skeleton_map = rasterize_topology(
                 branch_list=cleaned_tree.branch_list,
                 branch_tree=cleaned_tree.branch_tree,
                 branch_dirs=cleaned_tree.branch_dirs(),
                 curves=geodata.branch_curve(),
-                boundaries=[
-                    _.data if _ is not None else np.empty((0, 2, 2), dtype=np.int_)
-                    for _ in geodata.branch_data(boundaries_field)
-                ],
+                boundaries=geodata.branch_data(boundaries_field),
                 nodes_yx=geodata.node_coord(),
                 shape=geodata.domain.to_shape(),
                 bezier_interpolate=bezier_interpolate,
@@ -412,10 +408,10 @@ class TreeTopology:
         """Load the tree topology from a file."""
         data = load_numpy_dict(path, legacy=True)
         return cls(
-            branch_map=data["branch_map"],
-            rank_map=data["rank_map"],
-            fuzzy_skeleton_map=data["fuzzy_skeleton_map"],
-            tree=VTree.load(data["tree"]) if tree and "tree" in data else None,
+            branch_map=data["branch_map"],  # type: ignore
+            rank_map=data["rank_map"],  # type: ignore
+            fuzzy_skeleton_map=data["fuzzy_skeleton_map"],  # type: ignore
+            tree=VTree.load(data["tree"]) if tree and "tree" in data else None,  # type: ignore
             sparse=sparse,
         )
 

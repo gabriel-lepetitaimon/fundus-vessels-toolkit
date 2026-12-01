@@ -162,17 +162,17 @@ def skeleton_to_vgraph(
         nodes_yx = np.delete(nodes_yx, orphan_nodes, axis=0)
 
     geo_data = VGeoData(
-        nodes_coord=nodes_yx,
-        branches_curve=[_.numpy() for _ in branches_curve],
+        node_coord=nodes_yx,
+        branch_curve=[_.numpy() for _ in branches_curve],
         domain=labels.shape,
         fundus_data=fundus_data,
     )
     if vessels is not None and clean_branches_tips > 0:
         tangents, calibres, boundaries = [], [], []
         for t in outs[-1]:
-            tangents.append(VGeoData.Keys.TIPS_TANGENT.geo_type(t[:, :2].numpy()))
-            calibres.append(VGeoData.Keys.TIPS_CALIBRE.geo_type(t[:, 2].numpy()))
-            boundaries.append(VGeoData.Keys.TIPS_BOUNDARIES.geo_type(t[:, 3:7].reshape(2, 2, 2).numpy()))
+            tangents.append(VGeoData.Keys.TIPS_TANGENT.data_type(t[:, :2].numpy()))
+            calibres.append(VGeoData.Keys.TIPS_CALIBRE.data_type(t[:, 2].numpy()))
+            boundaries.append(VGeoData.Keys.TIPS_BOUNDARIES.data_type(t[:, 3:7].reshape(2, 2, 2).numpy()))
         geo_data.set_branch_data(VGeoData.Keys.TIPS_TANGENT, tangents)
         geo_data.set_branch_data(VGeoData.Keys.TIPS_CALIBRE, calibres)
         geo_data.set_branch_data(VGeoData.Keys.TIPS_BOUNDARIES, boundaries)
@@ -298,4 +298,4 @@ def detect_skeleton_nodes(
     """  # noqa: E501
     if debug:
         return detect_skeleton_nodes_debug_cpp(skeleton_map)
-    return detect_skeleton_nodes_cpp(skeleton_map.cpu().bool(), fix_hollow, remove_endpoint_branches, False)
+    return detect_skeleton_nodes_cpp(skeleton_map.cpu().bool(), fix_hollow, remove_endpoint_branches, False)  # type: ignore

@@ -11,9 +11,9 @@ from glakit.geometry import IntPointArray, Point, PointArrayLike, as_points
 from glakit.transform import Transform, Translation
 from glakit.typing import Int1DArray, Int1DArrayLike, as_int_1d
 
-from ..utils.bezier import BezierCubic, BSpline, BSplineLike
-from ..utils.data_io import NumpyDict, load_numpy_dict, save_numpy_dict
-from ..utils.lookup_array import invert_lookup
+from ...utils.bezier import BezierCubic, BSpline, BSplineLike
+from ...utils.data_io import NumpyDict, load_numpy_dict, save_numpy_dict
+from ...utils.lookup_array import invert_lookup
 
 _registered_vbranch_geo_data_types: Dict[str, Type[VBranchGeoDataBase]] = {}
 

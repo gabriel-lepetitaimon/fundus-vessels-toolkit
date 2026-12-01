@@ -4,10 +4,7 @@ from typing import List, Literal, Mapping, Optional, Tuple, Type, TypeAlias, ove
 
 import numpy as np
 import pandas as pd
-from pygmtools.linear_solvers import hungarian
-
-from fundus_toolkits.transform import QuadraticTransform, Transform, ransac_fit_projection
-from fundus_toolkits.utils.typing import (
+from glakit.typing import (
     Bool2DArray,
     Float1DArray,
     Int1DArray,
@@ -15,6 +12,9 @@ from fundus_toolkits.utils.typing import (
     IntPairArrayLike,
     as_int_pairs,
 )
+from pygmtools.linear_solvers import hungarian
+
+from fundus_toolkits.transform import QuadraticTransform, Transform, ransac_fit_projection
 
 from ..utils.graph.matching import ensure_consistent_matches, euclidien_matching, incident_branches_similarity
 from ..utils.lookup_array import complete_lookup, invert_lookup

@@ -41,16 +41,16 @@ from glakit.typing import (
 from fundus_toolkits import FundusData
 from fundus_toolkits.transform import IdentityTransform, Transform, Translation
 
-from ..utils.bezier import BSpline, BSplineLike
-from ..utils.cluster import remove_consecutive_duplicates
-from ..utils.cpp_optimized import discontiguous_index
-from ..utils.data_io import NumpyDict, load_numpy_dict, save_numpy_dict
-from ..utils.exceptions import CheckReport
-from ..utils.lookup_array import invert_lookup, reorder_array
-from ..utils.math import nearest_point_on_segment
-from ..utils.numpy import array_is_equal, array_list_is_equal, readonly
-from ..utils.rasterization import rasterize_line
-from .backup_vbranch_geodata import (
+from ...utils.bezier import BSpline, BSplineLike
+from ...utils.cluster import remove_consecutive_duplicates
+from ...utils.cpp_optimized import discontiguous_index
+from ...utils.data_io import NumpyDict, load_numpy_dict, save_numpy_dict
+from ...utils.exceptions import CheckReport
+from ...utils.lookup_array import invert_lookup, reorder_array
+from ...utils.math import nearest_point_on_segment
+from ...utils.numpy import array_is_equal, array_list_is_equal, readonly
+from ...utils.rasterization import rasterize_line
+from .vbranch_geodata import (
     BranchGeoDataEditContext,
     VBranchBSpline,
     VBranchGeoData,
@@ -65,7 +65,7 @@ from .backup_vbranch_geodata import (
 )
 
 if TYPE_CHECKING:
-    from .vgraph import VGraph
+    from ..vgraph import VGraph
 
 EMPTY_CURVE = readonly(IntPointArray.empty())
 INTEGRITY_CHECK: Literal[False, "raise", "warn"] = False
@@ -695,7 +695,7 @@ class VGeometricData:
         """  # noqa: E501
         import torch
 
-        from ..utils.cpp_extensions.fvt_cpp import draw_skeleton_labels
+        from ...utils.cpp_extensions.fvt_cpp import draw_skeleton_labels
 
         domain_shape = self.domain.to_shape()
         top_left = self.domain.top_left
@@ -717,10 +717,10 @@ class VGeometricData:
 
             if boundaries_attr is None:
                 try:
-                    calibre_desc = self._fetch_branch_data_descriptor(VGeoData.Keys.BOUNDARIES)
+                    calibre_desc = self._fetch_branch_data_descriptor(VBranchGeoData.Fields.BOUNDARIES)
                 except KeyError:
                     try:
-                        calibre_desc = self._fetch_branch_data_descriptor(VGeoData.Keys.TIPS_BOUNDARIES)
+                        calibre_desc = self._fetch_branch_data_descriptor(VBranchGeoData.Fields.TIPS_BOUNDARIES)
                     except KeyError:
                         raise KeyError("No calibre attribute found.") from None
             else:
@@ -771,12 +771,12 @@ class VGeometricData:
         np.ndarray
             An array of the same shape as the image where each pixel is labeled with the id of the branch it belongs to.
         """
-        from ..utils.rasterization import rasterize_branch
+        from ...utils.rasterization import rasterize_branch
 
         out: Int2DArray = np.zeros(self.domain.to_shape(), dtype=np.int32)  # type: ignore
         for i, curve in enumerate(self.branch_curve()):
             if curve is not None and len(curve) > 0:
-                boundaries = self.branch_data(VGeoData.Keys.BOUNDARIES, i)
+                boundaries = self.branch_data(VBranchGeoData.Fields.BOUNDARIES, i)
                 if boundaries is None:
                     continue
 
@@ -1211,7 +1211,7 @@ class VGeometricData:
         branch_id: int,
         first_tip: bool,
         *,
-        attr: VBranchGeoDataKey[VBranchTipsTangents] = VGeoData.Keys.TIPS_TANGENT,
+        attr: VBranchGeoDataKey[VBranchTipsTangents] = VBranchGeoData.Fields.TIPS_TANGENT,
     ) -> Point: ...
     @overload
     def tip_tangent(
@@ -1219,7 +1219,7 @@ class VGeometricData:
         branch_id: int,
         first_tip: None = None,
         *,
-        attr: VBranchGeoDataKey[VBranchTipsTangents] = VGeoData.Keys.TIPS_TANGENT,
+        attr: VBranchGeoDataKey[VBranchTipsTangents] = VBranchGeoData.Fields.TIPS_TANGENT,
     ) -> PointArray[Literal[2]]: ...
     @overload
     def tip_tangent(
@@ -1227,7 +1227,7 @@ class VGeometricData:
         branch_id: Int1DArrayLikeStrict | None = None,
         *,
         first_tip: Bool1DArrayLike,
-        attr: VBranchGeoDataKey[VBranchTipsTangents] = VGeoData.Keys.TIPS_TANGENT,
+        attr: VBranchGeoDataKey[VBranchTipsTangents] = VBranchGeoData.Fields.TIPS_TANGENT,
     ) -> PointArray[Any]: ...
     @overload
     def tip_tangent(
@@ -1235,14 +1235,14 @@ class VGeometricData:
         branch_id: Int1DArrayLikeStrict | None = None,
         first_tip: None = None,
         *,
-        attr: VBranchGeoDataKey[VBranchTipsTangents] = VGeoData.Keys.TIPS_TANGENT,
+        attr: VBranchGeoDataKey[VBranchTipsTangents] = VBranchGeoData.Fields.TIPS_TANGENT,
     ) -> PointMap[Any, Literal[2]]: ...
     def tip_tangent(
         self,
         branch_id: Int1DArrayLike | None = None,
         first_tip: Bool1DArrayLike | None = None,
         *,
-        attr: VBranchGeoDataKey[VBranchTipsTangents] = VGeoData.Keys.TIPS_TANGENT,
+        attr: VBranchGeoDataKey[VBranchTipsTangents] = VBranchGeoData.Fields.TIPS_TANGENT,
     ) -> Point | PointArray | PointMap:
         """Return the tangent of the tips of the branches. Tangents are unit vectors oriented towards the inside of the branch. If the tangent is not set, it is inferred from the branch curve or the nodes.
 
@@ -1467,7 +1467,7 @@ class VGeometricData:
         bspline: BSplineLike,
         branch_id: int,
         *,
-        attr_name: VBranchGeoDataKey[VBranchBSpline] = VGeoData.Keys.BSPLINE,
+        attr_name: VBranchGeoDataKey[VBranchBSpline] = VBranchGeoData.Fields.BSPLINE,
         no_check=False,
     ) -> None: ...
     @overload
@@ -1476,7 +1476,7 @@ class VGeometricData:
         bspline: list[BSplineLike],
         branch_id: Int1DArrayLikeStrict | None = None,
         *,
-        attr_name: VBranchGeoDataKey[VBranchBSpline] = VGeoData.Keys.BSPLINE,
+        attr_name: VBranchGeoDataKey[VBranchBSpline] = VBranchGeoData.Fields.BSPLINE,
         no_check=False,
     ) -> None: ...
     def set_branch_bspline(
@@ -1484,7 +1484,7 @@ class VGeometricData:
         bspline: BSplineLike | list[BSplineLike],
         branch_id: Int1DArrayLike | None = None,
         *,
-        attr_name: VBranchGeoDataKey[VBranchBSpline] = VGeoData.Keys.BSPLINE,
+        attr_name: VBranchGeoDataKey[VBranchBSpline] = VBranchGeoData.Fields.BSPLINE,
         no_check=False,
     ) -> None:
         """Set a BSpline representation of one or more branch.
@@ -1509,7 +1509,7 @@ class VGeometricData:
         if branch_id is not None and np.isscalar(branch_id):
             bspline_ = [VBranchGeoData.BSpline(bspline)]  # pyright: ignore[reportArgumentType]
         else:
-            empty = VGeoData.Keys.BSPLINE.empty
+            empty = VBranchGeoData.Fields.BSPLINE.empty
             bspline_ = [VBranchGeoData.BSpline(b) if b is not None else empty for b in bspline]  # pyright: ignore[reportArgumentType]
         self.set_branch_data(attr_name, bspline_, branch_id, no_check=no_check)
 
@@ -1517,20 +1517,20 @@ class VGeometricData:
     def branch_bspline(
         self,
         branch_id: int,
-        attr: VBranchGeoDataKey[VBranchBSpline] = VGeoData.Keys.BSPLINE,
+        attr: VBranchGeoDataKey[VBranchBSpline] = VBranchGeoData.Fields.BSPLINE,
         fill: bool = False,
     ) -> BSpline: ...
     @overload
     def branch_bspline(
         self,
         branch_id: Int1DArrayLikeStrict | None = None,
-        attr: VBranchGeoDataKey[VBranchBSpline] = VGeoData.Keys.BSPLINE,
+        attr: VBranchGeoDataKey[VBranchBSpline] = VBranchGeoData.Fields.BSPLINE,
         fill: bool = False,
     ) -> list[BSpline]: ...
     def branch_bspline(
         self,
         branch_id: Int1DArrayLike | None = None,
-        attr: VBranchGeoDataKey[VBranchBSpline] = VGeoData.Keys.BSPLINE,
+        attr: VBranchGeoDataKey[VBranchBSpline] = VBranchGeoData.Fields.BSPLINE,
         fill: bool = False,
     ) -> BSpline | list[BSpline]:
         """Return the BSpline representation of a branch.
@@ -2102,7 +2102,7 @@ class VGeometricData:
     #  === VISUALISATION TOOLS ===
     ####################################################################################################################
     def jppype_bspline_tangent(
-        self, bspline_name: VBranchGeoDataKey = VGeoData.Keys.BSPLINE, scaling=1, normalize=False
+        self, bspline_name: VBranchGeoDataKey = VBranchGeoData.Fields.BSPLINE, scaling=1, normalize=False
     ):
         from jppype.layers import LayerQuiver
         from jppype.utils.geometric import Rect as JPP_Rect
@@ -2131,7 +2131,7 @@ class VGeometricData:
 
     def jppype_branch_tip_tangent(
         self,
-        attr: VBranchGeoDataKey = VGeoData.Keys.TIPS_TANGENT,
+        attr: VBranchGeoDataKey = VBranchGeoData.Fields.TIPS_TANGENT,
         scaling=1,
         normalize=False,
         invert_direction: bool | npt.NDArray[np.bool_] | Literal["tree"] | None = None,
@@ -2142,7 +2142,7 @@ class VGeometricData:
         Parameters
         ----------
         attr : str, optional
-            The name of the attribute containing the tangent data, by default VGeoData.Keys.TIPS_TANGENT
+            The name of the attribute containing the tangent data, by default VBranchGeoData.Fields.TIPS_TANGENT
 
         scaling : float, optional
             The factor by which the tangent vectors are to be scaled, by default 1.
@@ -2188,7 +2188,7 @@ class VGeometricData:
 
         if isinstance(invert_direction, str):
             if invert_direction == "tree":
-                from .vtree import VTree
+                from ..vtree import VTree
 
                 assert isinstance(self.parent_graph, VTree), "The parent graph is not a tree."
                 invert_direction = np.tile([False, True], self.branch_count).reshape(-1, 2)

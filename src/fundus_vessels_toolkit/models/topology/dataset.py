@@ -661,7 +661,7 @@ class SampleSource:
                     trees: list[VTree] = []
                     for tree_path in self.target_topologies:
                         with watch("VTree.load"):
-                            tree = VTree.load(tree_path, check_integrity=False, legacy=True)
+                            tree = VTree.load(tree_path, check_integrity=False)
                         report.extend(tree.check_integrity())
 
                         if transform is not None:

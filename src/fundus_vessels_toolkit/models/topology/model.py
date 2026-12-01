@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from functools import cached_property
 from types import EllipsisType
-from typing import Annotated, Literal, Optional, TypeAlias
+from typing import TYPE_CHECKING, Annotated, Literal
 
 import numpy as np
 import torch
@@ -25,6 +25,9 @@ from ...utils.tree import tree_connected_components
 from .data import BranchDigraphBatch, BranchDigraphData, DigraphLines
 from .dipole_gcn import TransformerGCN, TransformerGCNOpt
 from .positionnal_embedding import APE
+
+if TYPE_CHECKING:
+    from ... import VGraph
 
 
 class EfficientNetFeatureExtractorCfg(ExpCfgBaseModel):

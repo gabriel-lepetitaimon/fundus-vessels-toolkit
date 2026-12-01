@@ -265,6 +265,7 @@ def segment_vessels_pre_postprocessing(
                 final_activation="sigmoid",
                 pad_to_multiple=32,
                 segmented_structure_name="vessels",
+                dtype=torch.float32,
             )
         case _:
             raise ValueError(

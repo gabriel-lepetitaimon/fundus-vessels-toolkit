@@ -275,7 +275,8 @@ def aggregate_branch_attributes(
             curve_mask = None
 
         attr = branch.geodata(attr_name)
-        assert isinstance(attr, VBranchGeoData.SkeletonData), f"Impossible to aggregate attributes {attr_name}"
+        if not isinstance(attr, VBranchGeoData.SkeletonData) or not isinstance(attr, np.ndarray):
+            raise ValueError(f"Attribute {attr_name} is not a valid skeleton attribute.")
 
         if curve_mask is not None:
             attr = attr[curve_mask]

@@ -14,22 +14,22 @@ std::array<IntPoint, 2> track_nearest_edges(const IntPoint& start, const Point& 
     IntPoint lastP = start;
     while ((++dIter).step() != max_iter) {
         const IntPoint& p = dIter.point();
+        if (!dSafe && !p.is_inside(H, W)) break;
         if (!segmentation[p.y][p.x]) {
             dBound = lastP;
             break;
-        } else if (!dSafe && !p.is_inside(H, W))
-            break;
+        }
         lastP = p;
     }
 
     lastP = start;
     while ((++rIter).step() != max_iter) {
         const IntPoint& p = rIter.point();
+        if (!rSafe && !p.is_inside(H, W)) break;
         if (!segmentation[p.y][p.x]) {
             rBound = lastP;
             break;
-        } else if (!rSafe && !p.is_inside(H, W))
-            break;
+        }
         lastP = p;
     }
 

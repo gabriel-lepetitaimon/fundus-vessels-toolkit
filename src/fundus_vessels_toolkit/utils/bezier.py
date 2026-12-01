@@ -124,11 +124,11 @@ class BSpline(_BSpline[BezierCubic]):
         if len(self) == 0:
             return PointArray.empty(), PointArray.empty() if return_tangent else PointArray.empty()
 
-        points: list[Point] = [self[0].p0]
+        points: list[Point] = []
         tangents: list[Point] = []
 
         for curve in self:
-            if return_tangent or points[-1] != curve.p0:
+            if len(points) == 0 or return_tangent or points[-1] != curve.p0:
                 points.append(curve.p0)
             points.append(curve.p1)
             if return_tangent:

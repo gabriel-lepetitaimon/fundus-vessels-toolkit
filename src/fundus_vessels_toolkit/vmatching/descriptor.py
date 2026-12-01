@@ -143,7 +143,7 @@ def junction_adjacent_branches_descriptor(
         n_adj_branch = len(adj_branch_ids)
 
         # Read the bezier cubic curve and calibres of incident branches to the junction
-        bsplines: list[BSpline] = geo_data.branch_bspline(adj_branch_ids, attr=bspline_name)
+        bsplines: list[BSpline] = [_.view(BSpline) for _ in geo_data.branch_bspline(adj_branch_ids, attr=bspline_name)]
         adj_beziers: list[BezierCubic] = []
         incident_calibre: Float1DArray = np.zeros(len(adj_branch_ids))
         for branch_i in range(len(adj_branch_ids)):

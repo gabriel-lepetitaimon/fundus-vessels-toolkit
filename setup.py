@@ -12,8 +12,8 @@ WORKSPACE_FOLDER = Path(__file__).parent
 
 def get_torch_extensions():
     if DEBUG:
-        extra_compile_args = {"cxx": ["-g3", "-ggdb", "-O0"]}
-        extra_link_args = ["-g"]
+        extra_compile_args = {"cxx": ["-g3", "-ggdb", "-O0", "-fsanitize=address", "-fno-omit-frame-pointer"]}
+        extra_link_args = ["-g", "-fsanitize=address"]
     else:
         extra_compile_args = {"cxx": ["-O3"]}
         extra_link_args = ["-s"]

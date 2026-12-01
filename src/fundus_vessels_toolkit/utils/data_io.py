@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import warnings
 from pathlib import Path
 from typing import Literal, Mapping, Sequence, TypeAlias
@@ -50,22 +51,28 @@ def save_numpy_dict(
 def load_numpy_dict(file_path: str | Path | NumpyDict, legacy: bool = False) -> NumpyDict:
     if isinstance(file_path, dict):
         return file_path
+    temp_modules = {}
     if legacy:
-        import sys
-
         from fundus_toolkits.utils.deprecated import geometric
+        from fundus_vessels_toolkit.vascular_data_objects.deprecated import vbranch_geodata, vgeometric_data
 
-        sys.modules["fundus_toolkits.utils.geometric"] = geometric
+        temp_modules = {
+            "fundus_toolkits.utils.geometric": geometric,
+            "fundus_vessels_toolkit.vascular_data_objects.vgeometric_data": vgeometric_data,
+            "fundus_vessels_toolkit.vascular_data_objects.vbranch_geodata": vbranch_geodata,
+        }
+    else:
+        data = np.load(file_path, allow_pickle=False)
 
-    data = np.load(file_path, allow_pickle=legacy)
-
-    data_dict = {}
-    for k, v in data.items():
-        keys = k.split(SEP)
-        d = data_dict
-        for key in keys[:-1]:
-            d = d.setdefault(key, {})
-        d[keys[-1]] = v
+    with temp_sys_modules(temp_modules):
+        data = np.load(file_path, allow_pickle=True)
+        data_dict = {}
+        for k, v in data.items():
+            keys = k.split(SEP)
+            d = data_dict
+            for key in keys[:-1]:
+                d = d.setdefault(key, {})
+            d[keys[-1]] = v
 
     return data_dict
 
@@ -193,3 +200,24 @@ def save_label_image(label_img: npt.NDArray[np.uint8], path: str | Path, colors:
 
     Path(path).parent.mkdir(parents=True, exist_ok=True)
     cv2.imwrite(str(path), img)
+
+
+@contextmanager
+def temp_sys_modules(module_mapping):
+    """Redirige temporairement des noms de modules dans sys.modules."""
+    import sys
+
+    originals = {}
+    for old_name, new_module in module_mapping.items():
+        if old_name in sys.modules:
+            originals[old_name] = sys.modules[old_name]
+        sys.modules[old_name] = new_module
+    try:
+        yield
+    finally:
+        # Restauration de l'état initial
+        for old_name in module_mapping:
+            if old_name in originals:
+                sys.modules[old_name] = originals[old_name]
+            else:
+                sys.modules.pop(old_name, None)

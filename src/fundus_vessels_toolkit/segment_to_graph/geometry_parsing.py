@@ -294,7 +294,7 @@ def derive_tips_geometry_from_curve_geometry(
     if not inplace:
         vgraph = vgraph.copy()
 
-    gdata = vgraph.geometric_data()
+    geodata = vgraph.geodata
 
     if all(param is ... for param in (calibre, tangent, boundaries)):
         calibre = tangent = boundaries = "auto"
@@ -308,14 +308,14 @@ def derive_tips_geometry_from_curve_geometry(
 
     # === Calibre ===
     if calibre == "auto":
-        calibre = gdata.has_branch_data(VGeoData.Keys.CALIBRES)
+        calibre = geodata.has_branch_data(VGeoData.Keys.CALIBRES)
     if calibre:
         if isinstance(calibre, bool):
             calibre = 10
 
         tips_calibre = []
         # Fetch the branch calibres
-        branches_calibres = gdata.branch_data(VGeoData.Keys.CALIBRES)
+        branches_calibres = geodata.branch_data(VGeoData.Keys.CALIBRES)
         # Compute the mean of the branch calibre at the tips
         for b_calibres in branches_calibres:
             if b_calibres:
@@ -323,7 +323,7 @@ def derive_tips_geometry_from_curve_geometry(
             else:
                 tips_calibre.append(None)
         # Store the tips calibre back as TERMINATION_CALIBRE
-        gdata.set_branch_data(VGeoData.Keys.TIPS_CALIBRE, tips_calibre, no_check=True)
+        geodata.set_branch_data(VGeoData.Keys.TIPS_CALIBRE, tips_calibre, no_check=True)
 
     if tangent_from_nodes is True:
         tangent_from_nodes = 30
@@ -332,20 +332,20 @@ def derive_tips_geometry_from_curve_geometry(
 
     # === Tangents ===
     if tangent == "auto":
-        if gdata.has_branch_data(VGeoData.Keys.BSPLINE):
+        if geodata.has_branch_data(VGeoData.Keys.BSPLINE):
             tangent = "bspline"
-        elif gdata.has_branch_data(VGeoData.Keys.TANGENTS):
+        elif geodata.has_branch_data(VGeoData.Keys.TANGENTS):
             tangent = True
         else:
             tangent = False
 
-    if tangent and (override or not gdata.has_branch_data(VGeoData.Keys.TIPS_TANGENT)):
+    if tangent and (override or not geodata.has_branch_data(VGeoData.Keys.TIPS_TANGENT)):
         tips_tangents = []
-        nodes_coord = gdata.node_coord()
+        nodes_coord = geodata.node_coord()
         branch_list = vgraph.branch_list  # TODO: transpose to graph_index=False
 
         if tangent == "bspline":
-            branches_bsplines = gdata.branch_bspline(attr=VGeoData.Keys.BSPLINE)
+            branches_bsplines = geodata.branch_bspline(attr=VGeoData.Keys.BSPLINE)
             for i, branch_bspline in enumerate(branches_bsplines):
                 if branch_bspline:
                     tips_tangents.append(np.array(branch_bspline.tips_tangents(normalize=True), dtype=float))
@@ -363,10 +363,12 @@ def derive_tips_geometry_from_curve_geometry(
         else:
             if tangent is True:
                 tangent = 10
-            branches_tangents = gdata.branch_data(VGeoData.Keys.TANGENTS)
+            branches_tangents = geodata.branch_data(VGeoData.Keys.TANGENTS)
             for i, b_tangent in enumerate(branches_tangents):
                 if b_tangent:
-                    tips_tangents.append(np.stack([b_tangent[:tangent].mean(), -b_tangent[-tangent:].mean()]))
+                    tips_tangents.append(
+                        np.stack([b_tangent[:tangent].mean(axis=0), -b_tangent[-tangent:].mean(axis=0)])
+                    )
                 elif (
                     tangent_from_nodes
                     and (dist := np.linalg.norm(u21 := np.subtract(*nodes_coord[branch_list[i]]))) < tangent_from_nodes
@@ -375,21 +377,20 @@ def derive_tips_geometry_from_curve_geometry(
                     tips_tangents.append(np.array([-u21, u21], dtype=float))
                 else:
                     tips_tangents.append(None)
-        gdata.set_branch_data(VGeoData.Keys.TIPS_TANGENT, tips_tangents, no_check=True)
+        geodata.set_branch_data(VGeoData.Keys.TIPS_TANGENT, tips_tangents, no_check=True)
 
     # === Boundaries ===
-    if boundaries == "auto" and gdata.has_branch_data(VGeoData.Keys.BOUNDARIES):
+    if boundaries == "auto" and geodata.has_branch_data(VGeoData.Keys.BOUNDARIES):
         boundaries = True
     if boundaries:
         tips_bounds = []
-        branches_bounds = gdata.branch_data(VGeoData.Keys.BOUNDARIES)
-        for branch_bounds in branches_bounds:
-            if branch_bounds:
-                d = branch_bounds.data
-                tips_bounds.append(np.array([d[0], d[-1]]))
+        branches_bounds = geodata.branch_data(VGeoData.Keys.BOUNDARIES)
+        for b_bounds in branches_bounds:
+            if b_bounds:
+                tips_bounds.append(np.array([b_bounds[0], b_bounds[-1]]))
             else:
                 tips_bounds.append(None)
-        gdata.set_branch_data(VGeoData.Keys.TIPS_BOUNDARIES, tips_bounds, no_check=True)
+        geodata.set_branch_data(VGeoData.Keys.TIPS_BOUNDARIES, tips_bounds, no_check=True)
 
     return vgraph
 
@@ -423,30 +424,29 @@ def center_junction_nodes(
     if graph.node_count == 0:
         return graph
 
-    for gdata in graph._geodata:
-        tips_data = gdata.tip_data_around_node(attrs=[tangent_tips])
-        all_tips_yx = tips_data["yx"]
-        all_tips_t = tips_data[tangent_tips]
+    geodata = graph.geodata
+    tips_data = geodata.tip_data_around_node(attrs=[tangent_tips])
+    all_tips_yx = tips_data["yx"]
+    all_tips_t = tips_data[tangent_tips]
 
-        for node_id, (tips_yx, tips_t) in enumerate(zip(all_tips_yx, all_tips_t, strict=True)):
-            n_branch = len(tips_yx)
-            if n_branch < 3:
-                continue
+    for node_id, (tips_yx, tips_t) in enumerate(zip(all_tips_yx, all_tips_t, strict=True)):
+        n_branch = len(tips_yx)
+        if n_branch < 3:
+            continue
 
-            # Compute the tangent intersections
-            a0, a1, b0, b1 = [], [], [], []
-            intercepts = []
-            for t0 in range(n_branch - 1):
-                a0 = tips_yx[t0]
-                a1 = tips_yx[t0] - tips_t[t0]
-                b0 = tips_yx[t0 + 1 :]
-                b1 = tips_yx[t0 + 1 :] - tips_t[t0 + 1 :]
-                intercepts.append(intercept_segment(a0, a1, b0, b1, a1_bound=False, b1_bound=False).squeeze(0))
-            intercepts = np.concatenate(intercepts)
-            # intercepts = intercepts[np.isfinite(intercepts).all(axis=1)]
-            intercepts = intercepts[IntRect.bounding_box(tips_yx).contains(intercepts)]
-            if len(intercepts):
-                gdata._node_coord[node_id] = intercepts.mean(axis=0)
+        # Compute the tangent intersections
+        a0, a1, b0, b1 = [], [], [], []
+        intercepts = []
+        for t0 in range(n_branch - 1):
+            a0 = tips_yx[t0]
+            a1 = tips_yx[t0] - tips_t[t0]
+            b0 = tips_yx[t0 + 1 :]
+            b1 = tips_yx[t0 + 1 :] - tips_t[t0 + 1 :]
+            intercepts.append(intercept_segment(a0, a1, b0, b1, a1_bound=False, b1_bound=False).squeeze(0))
+        intercepts = np.concatenate(intercepts)
+        intercepts = intercepts[IntRect.bounding_box(tips_yx).contains_point(intercepts)]
+        if len(intercepts):
+            geodata.set_node_coord(intercepts.mean(axis=0), node_id)
 
     return graph
 

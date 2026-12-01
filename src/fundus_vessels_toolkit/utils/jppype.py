@@ -79,7 +79,7 @@ def draw_tree(
         edge_labels=edge_labels,
         node_labels=node_labels,
         bsplines_out=bsplines,
-        interpolate=edge == "skeleton",
+        interpolate=False,
     )
 
     B = tree.branch_count

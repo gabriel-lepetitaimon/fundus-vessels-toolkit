@@ -1549,12 +1549,14 @@ class VTree(VGraph):
         VTree
             The modified tree.
         """
+        tree = self if inplace else self.copy()
+
         if isinstance(indices, Mapping):
-            indices = lookup_from_mapping(indices, self.branch_count)
-        indices = complete_lookup(indices, max_index=self.branch_count - 1)
+            indices = lookup_from_mapping(indices, tree.branch_count)
+        indices = complete_lookup(indices, max_index=tree.branch_count - 1)
         if inverse_lookup:
             indices = invert_complete_lookup(indices)
-        tree = self.copy() if not inplace else self
+
         super(VTree, tree).reindex_branches(indices, inverse_lookup=False, inplace=True)
         tree._branch_tree[indices] = tree._branch_tree
         if tree._branch_dir is not None:
@@ -1566,7 +1568,7 @@ class VTree(VGraph):
 
     def reindex_nodes(
         self, indices: Int1DArrayLike | Mapping[int, int], *, inverse_lookup=False, inplace=False
-    ) -> VTree:
+    ) -> Self:
         """Reindex the nodes of the tree.
 
         Parameters
@@ -1589,9 +1591,7 @@ class VTree(VGraph):
         VTree
             The modified tree.
         """
-        tree = self.copy() if not inplace else self
-        super(VTree, tree).reindex_nodes(indices, inverse_lookup=inverse_lookup, inplace=True)  # type: ignore
-        return tree
+        return super(VTree, self).reindex_nodes(indices, inverse_lookup=inverse_lookup, inplace=inplace)
 
     def append(self, other: VGraph, *, inplace=False) -> Self:
         """Append another tree to this tree.
@@ -1609,33 +1609,32 @@ class VTree(VGraph):
         VTree
             The modified tree.
         """
-        if not inplace:
-            return self.copy().append(other, inplace=True)
+        tree = self if inplace else self.copy()
 
-        N_branch = self.branch_count
-        super(self.__class__, self).append(other, inplace=True)  # type: ignore
+        N_branch = tree.branch_count
+        super(VTree, tree).append(other, inplace=True)  # type: ignore
 
         if not isinstance(other, VTree):
             from fundus_vessels_toolkit.segment_to_graph.av_tree_parsing import naive_infer_roots
 
             if (
-                (fundus := self.geometric_data().fundus_data) is not None
+                (fundus := tree.geometric_data().fundus_data) is not None
                 and fundus.has_od
                 and fundus.od_center is not None
             ):
                 root_pos = fundus.od_center
             else:
-                root_pos = self.geometric_data().domain.center
+                root_pos = tree.geometric_data().domain.center
             other = naive_infer_roots(other, root_pos=root_pos)
         other_branch_tree = other.branch_tree.copy()
         other_branch_tree[other_branch_tree != -1] += N_branch
-        self._branch_tree = np.concatenate([self._branch_tree, other_branch_tree])
-        if self._branch_dir is None and other._branch_dir is None:
+        tree._branch_tree = np.concatenate([tree._branch_tree, other_branch_tree])
+        if tree._branch_dir is None and other._branch_dir is None:
             pass
         else:
-            self._branch_dir = np.concatenate([self.branch_dirs(), other.branch_dirs()])
+            tree._branch_dir = np.concatenate([tree.branch_dirs(), other.branch_dirs()])
 
-        return self
+        return tree
 
     def flip_branch_to_tree_dir(self, inplace=False) -> VTree:
         """Flip the direction of the branches to match the tree structure.
@@ -1650,8 +1649,8 @@ class VTree(VGraph):
         return self.flip_branch_direction(np.argwhere(~self._branch_dir).flatten(), inplace=inplace)
 
     def flip_branch_direction(self, branch_id: BranchIndicesLike, inplace=False) -> VTree:
-        tree = self.copy() if not inplace else self
-        branch_ids = self.as_branch_ids(branch_id)
+        tree = self if inplace else self.copy()
+        branch_ids = tree.as_branch_ids(branch_id)
         super(tree.__class__, tree).flip_branch_direction(branch_ids, inplace=True)  # type: ignore
 
         if tree._branch_dir is None:
@@ -1701,7 +1700,7 @@ class VTree(VGraph):
         VTree
             The modified tree.
         """  # noqa: E501
-        tree = self.copy() if not inplace else self
+        tree = self if inplace else self.copy()
 
         branch_id = tree.as_branch_ids(branch_id)
         if delete_successors:
@@ -1810,7 +1809,7 @@ class VTree(VGraph):
         VTree
             The modified tree.
         """  # noqa: E501
-        tree = self.copy() if not inplace else self
+        tree = self if inplace else self.copy()
 
         branch_tree = tree._branch_tree
         branch_clusters = [tree.as_branch_ids(cluster) for cluster in branch_connectivity]
@@ -1826,7 +1825,7 @@ class VTree(VGraph):
 
         return (tree, new_node_ids) if return_node_ids else tree
 
-    def delete_node(self, node_id: NodeIndicesLike, *, inplace: bool = False) -> VTree:
+    def delete_node(self, node_id: NodeIndicesLike, *, inplace: bool = False) -> Self:
         """Remove the nodes with the given indices from the tree.
 
         Parameters
@@ -1842,9 +1841,7 @@ class VTree(VGraph):
         VTree
             The modified tree.
         """
-        tree = self.copy() if not inplace else self
-        super(tree.__class__, tree).delete_node(node_id, inplace=True)
-        return tree
+        return super(VTree, self).delete_node(node_id, inplace=inplace)
 
     def fuse_node(
         self,
@@ -1879,22 +1876,21 @@ class VTree(VGraph):
         VTree
             The modified tree.
         """
-        ids = self.as_node_ids(node_id)
+        tree = self if inplace else self.copy()
 
+        ids = tree.as_node_ids(node_id)
         if not quietly_ignore_invalid_nodes:
             assert (
-                len(invalid_nodes := np.where((self.node_indegree(ids) != 1) | (self.node_outdegree(ids) != 1))[0]) == 0
+                len(invalid_nodes := np.where((tree.node_indegree(ids) != 1) | (tree.node_outdegree(ids) != 1))[0]) == 0
             ), (
                 f"The nodes {ids[invalid_nodes]} can't be fuse: "
                 "they don't have exactly one incoming branch and one outgoing branch."
             )
         else:
-            ids = ids[(self.node_indegree(ids) == 1) & (self.node_outdegree(ids) == 1)]
-
-        tree = self.copy() if not inplace else self
+            ids = ids[(tree.node_indegree(ids) == 1) & (tree.node_outdegree(ids) == 1)]
 
         branch_tree = tree.branch_tree
-        branch_rank = invert_complete_lookup(np.array(list(self.walk_branch_ids(traversal="bfs")), dtype=int))
+        branch_rank = invert_complete_lookup(np.array(list(tree.walk_branch_ids(traversal="bfs")), dtype=int))
 
         # === Fuse the node in the graph and geometrical data ===
         merged_branch, flip_branch, del_lookup, del_branch = tree._fuse_nodes(
@@ -1959,7 +1955,7 @@ class VTree(VGraph):
         VTree
             The modified tree.
         """  # noqa: E501
-        tree = self.copy() if not inplace else self
+        tree = self if inplace else self.copy()
         branch_pairs = np.asarray(branch_pairs, dtype=int).reshape(-1, 2)
         branch_tree = tree._branch_tree
 

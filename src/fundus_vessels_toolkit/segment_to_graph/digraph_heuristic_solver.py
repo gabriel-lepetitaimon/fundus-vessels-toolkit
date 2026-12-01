@@ -127,7 +127,7 @@ def build_line_digraph(
             nodes = new_nodes[inv == e, 0]
             split_yx = new_nodes_yx[inv == e]
             if geodata.has_branch_curve(b):
-                split_curve_id = geodata.branch_closest_index(split_yx, b)
+                split_curve_id = geodata.branch_closest_index(split_yx, b)[:, 0]
                 nodes_order = np.argsort(split_curve_id)
                 split_yx, split_curve_id = split_yx[nodes_order], split_curve_id[nodes_order]
             else:
@@ -238,14 +238,14 @@ def build_line_digraph(
         return +p_dist  # + p_tan # Remove p_tan, direction is checked in the branch
 
     def branch_to_branch_p(
-        tip_coords, tip_tangents, mean_calibres, av_labels, od_dist, offset: float = 0
+        tip_coords, tip_tangents, mean_calibres, av_labels, od_dist: float, offset: float = 0
     ) -> tuple[float, float]:
         # === Compute the probability that a branch is the parent of another branch ===
         # 1. ... based on the angle between the tangents of the tips of the branches and the distance between the tips
         node_to_node_t = tip_coords[1] - tip_coords[0]
-        node_to_node_dist = np.linalg.norm(node_to_node_t)
+        node_to_node_dist = np.hypot(node_to_node_t[0], node_to_node_t[1])
         if not np.any(np.isnan(mean_calibres)) and np.any(node_to_node_t != 0):
-            node_to_node_t = node_to_node_t / node_to_node_dist
+            node_to_node_t = node_to_node_t / (node_to_node_dist + 1e-6)
             p_tan = (
                 np.cos(
                     np.clip(np.arccos(np.clip(tip_tangents[0].dot(-node_to_node_t), -1, 1)), 0, np.pi / 2)
@@ -458,7 +458,7 @@ def build_line_digraph(
                     tip_id12 = np.where(first_tip12, 0, 1)
                     add_edge_pair(branch_id12, tip_id12, p12, p21)
                     edge_through_node += [through_node] * 2
-    edge_through_node = np.concatenate([-np.ones(N, dtype=int), edge_through_node], dtype=int)
+    edge_through_node = np.concatenate([-np.ones(N, dtype=int), np.asarray(edge_through_node, dtype=int)])
 
     # Relabel the branches that were duplicated
     graph.branch_attr.fillna({av_attr: AVLabel.UNK}, inplace=True)

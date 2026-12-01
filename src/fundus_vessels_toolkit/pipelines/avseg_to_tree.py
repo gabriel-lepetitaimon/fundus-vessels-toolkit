@@ -11,8 +11,7 @@ import numpy as np
 import numpy.typing as npt
 import torch
 from glakit.geometry import IntPoint, Point
-from skimage.morphology import disk
-from skimage.morphology.binary import binary_erosion
+from skimage.morphology import isotropic_erosion
 
 from fundus_toolkits import AVLabel, FundusData
 from fundus_vessels_toolkit.utils.profiling import watch
@@ -167,8 +166,6 @@ class AVSegToTree(AVSegToTreeBase):
         propagate_labels=True,
         inplace: bool = False,
     ) -> VGraph:
-        from ..segment_to_graph.av_tree_parsing import assign_av_label
-
         return assign_av_label(
             graph,
             av_map=av_map,
@@ -293,11 +290,23 @@ class GNNAVSegToTree(AVSegToTree):
         # model["gcn"]["architecture"] = (
         #    "InstNorm Conv64x8-DropOut InstNorm Conv128x8-DropOut Conv128x8 Conv256x4 Conv512x2"
         # )
-        checkpoint = torch.load(root / "train/Topo-GNN/tmp/Topo-GNN/l701r6nx/checkpoints/epoch=199-step=2600.ckpt")
+        map_location = "cuda" if torch.cuda.is_available() else "cpu"
+        checkpoint = torch.load(
+            root / "train/Topo-GNN/tmp/Topo-GNN/0jcxsnmt/checkpoints/epoch=289-step=3770.ckpt",
+            map_location=map_location,
+        )
         model = checkpoint["hyper_parameters"]["config"]["model"]
         model = BranchDigraphModel(model)
-        model.load_state_dict({k[6:]: v for k, v in checkpoint["state_dict"].items() if k.startswith("model.")})
-        self.model = model.cuda().eval()
+        model.load_state_dict(
+            {
+                k[6:]: v
+                for k, v in checkpoint["state_dict"].items()
+                if k.startswith("model.") and not k.startswith("model.img_feature_extractor.efficient_net")
+            }
+        )
+        if torch.cuda.is_available():
+            model = model.cuda()
+        self.model = model.eval()
 
     @overload
     def __call__(
@@ -333,19 +342,23 @@ class GNNAVSegToTree(AVSegToTree):
     ) -> Tuple[VTree, VTree] | VTree:
         from ..models.topology.data import BranchDigraphData
 
-        fundus = self.prepare_data(fundus, av=av, od=od)
-        if fundus.od_center is None or fundus.od_center.is_nan():
-            raise NotImplementedError("Parsing tree of image without optic disc is not implemented.")
-        graph = self.to_vgraph(fundus, simplify=True, populate_geometry=populate_geometry)
+        with watch("Parse AV graph"):
+            fundus = self.prepare_data(fundus, av=av, od=od)
+            if fundus.od_center is None or fundus.od_center.is_nan():
+                raise NotImplementedError("Parsing tree of image without optic disc is not implemented.")
+            graph = self.to_vgraph(fundus, simplify=True, populate_geometry=populate_geometry)
         # line_digraph = self.build_line_digraph(graph, fundus, inplace=True)
         # tree = line_digraph.optimize_tree(assign_av="subtree", fix_major_av_error=True, fix_branch_skip=False)
         # a_tree, v_tree = self.split_av_tree(tree)
-        sample, digraph = BranchDigraphData.from_graph(graph, fundus, return_digraph=True)
-        with torch.inference_mode():
-            out = self.model(sample.to(self.model.device))  # type: ignore
-        digraph = out.to_digraph(graph=digraph.graph)
-        tree = digraph.optimize_tree(assign_av="subtree", fix_major_av_error=True, fix_branch_skip=True)
-        self.simplify_av_graph(tree, inplace=True)
+        with watch("Process AV graph with GNN"):
+            sample, digraph = BranchDigraphData.from_graph(graph, fundus, return_digraph=True)
+            with torch.inference_mode():
+                out = self.model(sample.to(self.model.device))  # type: ignore
+            digraph = out.to_digraph(graph=digraph.graph)
+        with watch("Resolve digraph to tree"):
+            tree = digraph.optimize_tree(assign_av="subtree", fix_major_av_error=True, fix_branch_skip=True)
+        with watch("Simplify AV graph"):
+            self.simplify_av_graph(tree, inplace=True)
 
         if single_tree:
             return tree
@@ -370,12 +383,13 @@ class GNNAVSegToTree(AVSegToTree):
     ):
         from ..utils.cpp_extensions import fvt_cpp
 
-        fundus = self.prepare_data(fundus, av=av, od=od)
-        av = fundus.av
+        with watch("Prepare fundus data"):
+            fundus = self.prepare_data(fundus, av=av, od=od)
+            av = fundus.av
 
-        if self.mask_optic_disc and fundus.od is not None:
-            mask = binary_erosion(fundus.od, disk(fundus.od_diameter * 0.2, dtype=np.bool_))  # type: ignore
-            av[mask] = 0
+            if self.mask_optic_disc and fundus.od is not None:
+                mask = isotropic_erosion(fundus.od, fundus.od_diameter)  # type: ignore
+                av[mask] = 0
 
         # === Skeletonize and build graph independently for Art and Vei===
         max_calibre = int(190 / fundus.scale)
@@ -457,7 +471,7 @@ class GNNAVSegToTree(AVSegToTree):
 
             # Merge the two graphs into one and clean AV labels
             for branch in a_graph.branches():
-                if int(branch.attr["av"]) != AVLabel.BOTH or (
+                if int(branch.attr["av"]) != AVLabel.BOTH or (  # type: ignore
                     branch.arc_length(fast=True) < max_calibre * 2 and not branch.is_terminal()
                 ):
                     # -> Non-both and remaining "both" non-terminal and short branch are relabeled artery
@@ -488,7 +502,7 @@ class GNNAVSegToTree(AVSegToTree):
 
         sample, digraph = BranchDigraphData.from_graph(graph, fundus_data, return_digraph=True)
         with torch.no_grad():
-            out = self.model(sample.cuda())
+            out = self.model(sample.cuda())  # type: ignore
         pred_digraph = out.to_digraph()
         pred_digraph.graph = digraph.graph
         return pred_digraph
@@ -548,7 +562,7 @@ class NaiveAVSegToTree(AVSegToTreeBase):
             raise NotImplementedError("Parsing tree of image without optic disc is not implemented.")
         av = fundus.av.copy()
         if self.mask_optic_disc and fundus.od is not None:
-            mask = binary_erosion(fundus.od, disk(fundus.od_diameter * 0.2, dtype=np.bool_))  # type: ignore
+            mask = isotropic_erosion(fundus.od, fundus.od_diameter * 0.2)  # type: ignore
             av[mask] = 0
         av_skeleton = self.av_skeletonize(av)
 
@@ -565,8 +579,8 @@ class NaiveAVSegToTree(AVSegToTreeBase):
         av = av.av if isinstance(av, FundusData) else av
         art = reduce(ior, (av == label for label in (AVLabel.ART, AVLabel.BOTH)))
         vei = reduce(ior, (av == label for label in (AVLabel.VEI, AVLabel.BOTH)))
-        art_skel = self.segToGraph.skeletonize(art)
-        vei_skel = self.segToGraph.skeletonize(vei)
+        art_skel = self.segToGraph.skeletonize(art)  # type: ignore
+        vei_skel = self.segToGraph.skeletonize(vei)  # type: ignore
         skel = art_skel.astype(int) if isinstance(art_skel, np.ndarray) else art_skel.int()
         skel[art_skel > 0] = AVLabel.ART
         skel[vei_skel > 0] = AVLabel.VEI
@@ -618,7 +632,7 @@ class NaiveAVSegToTree(AVSegToTreeBase):
         fundus = self.prepare_data(fundus, av=av, od=od)
         av = fundus.av.copy()
         if self.mask_optic_disc and fundus.od is not None:
-            mask = binary_erosion(fundus.od, disk(fundus.od_diameter * 0.2, dtype=np.bool_))  # type: ignore
+            mask = isotropic_erosion(fundus.od, fundus.od_diameter * 0.2)  # type: ignore
             av[mask] = 0
 
         av_skeleton = self.av_skeletonize(av)

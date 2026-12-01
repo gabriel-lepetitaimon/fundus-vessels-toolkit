@@ -2,7 +2,7 @@ from typing import Optional
 
 import numpy as np
 import torch
-from glakit.geometry import IntPointArray, IntPointLike, as_int_point
+from glakit.geometry import IntPointArray, IntPointLike, as_int_point, as_point
 
 from .cpp_extensions.fvt_cpp import rasterize_branch as rasterize_branch_cpp
 from .cpp_extensions.fvt_cpp import rasterize_topology as rasterize_topology_cpp
@@ -165,7 +165,7 @@ def rasterize_line(
     """
     from .cpp_extensions.fvt_cpp import discretize_line as discretize_line_cpp
 
-    p0, p1 = as_int_point(p0), as_int_point(p1)
+    p0, p1 = as_point(p0).round(), as_point(p1).round()
     return discretize_line_cpp(p0.tuple, p1.tuple).numpy(force=True).view(IntPointArray)
 
 

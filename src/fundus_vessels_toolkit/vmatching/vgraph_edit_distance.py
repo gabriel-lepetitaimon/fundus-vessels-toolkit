@@ -1,9 +1,6 @@
-from typing import Optional
-
 import numpy as np
 import torch
-
-from fundus_toolkits.utils.typing import Int2DArray, IntPairArray, IntPairMap
+from glakit.typing import Int2DArray, IntPairArray, IntPairMap
 
 from ..utils.cpp_extensions.fvt_cpp import backtrack_edges as backtrack_edges_cpp
 from ..utils.cpp_extensions.fvt_cpp import shortest_secondary_path as shortest_sec_path_cpp
@@ -203,8 +200,8 @@ def naive_edit_distance(
     """  # noqa: E501
     # Match nodes
     node_match_id1, node_match_id2 = match_nodes_by_distance(
-        graph1.node_coord(),
-        graph2.node_coord(),
+        graph1,
+        graph2,
         max_matching_distance=max_matching_distance,
         density_sigma=density_matching_sigma,
         min_distance=min_distance,
@@ -259,8 +256,8 @@ def naive_edit_distance(
     n_diff2 = unique_branches2.sum()
 
     if return_labels:
-        return n_diff1, n_diff2, (nb_match, unique_branches1, unique_branches2)
-    return n_diff1, n_diff2
+        return int(n_diff1), int(n_diff2), (nb_match, unique_branches1, unique_branches2)
+    return int(n_diff1), int(n_diff2)
 
 
 ########################################################################################################################

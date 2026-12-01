@@ -269,7 +269,7 @@ def deteriorate_graph[T: VGraph](
         if branch_length[b.id] == 0:
             return 0
         cal = b.geodata(VGeoData.Keys.CALIBRES)
-        return 0.0 if cal is None or len(cal.data) == 0 else cal.data.mean()
+        return 0.0 if len(cal) == 0 or np.isnan(cal).all() else float(np.nanmean(cal))
 
     branch_calibre = np.array([fetch_calibre(b) for b in graph.branches()])
 

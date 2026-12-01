@@ -19,7 +19,7 @@ from typing import Literal, TypeAlias, overload
 import numpy as np
 import numpy.typing as npt
 from glakit.geometry import Point
-from glakit.typing import FloatPair, Int2DArray, IntPairArrayLike
+from glakit.typing import Float1DArray, FloatPair, Int1DArray, Int2DArray, IntPairArrayLike
 
 from ..utils import if_none
 from ..utils.cluster import cluster_by_distance, iterative_reduce_clusters, reduce_clusters
@@ -650,7 +650,6 @@ def find_facing_endpoints(
     max_distance: float = 100,
     max_angle: float = 30,
     filter: Literal["closest", "exclusive"] | None = "exclusive",
-    tangent: VGeoData.Key = VGeoData.Keys.TIPS_TANGENT,
 ):
     """
     Find pairs of endpoints that are facing each other.
@@ -668,9 +667,6 @@ def find_facing_endpoints(
 
     exclusive: bool
         If True, the endpoints are considered facing each other only if they are the closest to each other.
-
-    tangent: VGeoData.Key | npt.NDArray[np.float64]
-        The tangent field to use to find the facing endpoints.
 
     Returns
     -------
@@ -786,9 +782,9 @@ def extend_topology(
 
     gdata = graph.geometric_data()
     with warnings.catch_warnings(action="ignore"):
-        branch_curves = [torch.from_numpy(_).round().int() for _ in gdata.branch_curve()]
+        branch_curves = [torch.from_numpy(_.copy()).round().int() for _ in gdata.branch_curve()]
     branch_tangents = [
-        torch.from_numpy(_.data).double() if _ is not None else torch.empty(0, 2)
+        torch.from_numpy(_.copy()).double() if _ is not None else torch.empty(0, 2)
         for _ in gdata.branch_data(VGeoData.Keys.TANGENTS)
     ]
     branch_list = torch.from_numpy(graph.branch_list)
@@ -1197,7 +1193,7 @@ def find_endpoints_branches_intercept_legacy(
     angle_tolerance: float = 10,
     intercept_snapping_distance: float = 30,
     *,
-    ignore_endpoints: npt.NDArray[np.int_] | None = None,
+    ignore_endpoints: Int1DArray | None = None,
     omit_endpoints_to_endpoints: bool = False,
     tangent: VGeoData.Key | npt.NDArray[np.float64] = VGeoData.Keys.TIPS_TANGENT,
 ) -> tuple[npt.NDArray[np.int_], npt.NDArray[np.int_], npt.NDArray[np.float64]]:
@@ -1240,11 +1236,11 @@ def find_endpoints_branches_intercept_legacy(
 
     endpoints, endpoints_branches, idirs = graph.endpoint_nodes_with_branch_id(return_branch_direction=True)
     if ignore_endpoints is not None:
-        ignore_endpoints = np.isin(endpoints, ignore_endpoints, assume_unique=True)
-        if np.any(ignore_endpoints):
-            endpoints = endpoints[~ignore_endpoints]
-            endpoints_branches = endpoints_branches[~ignore_endpoints]
-            idirs = idirs[~ignore_endpoints]
+        ignore_mask = np.isin(endpoints, ignore_endpoints, assume_unique=True)
+        if np.any(ignore_mask):
+            endpoints = endpoints[~ignore_mask]
+            endpoints_branches = endpoints_branches[~ignore_mask]
+            idirs = idirs[~ignore_mask]
 
     gdata = graph.geometric_data()
     nodes_yx = gdata.node_coord()
@@ -1261,7 +1257,7 @@ def find_endpoints_branches_intercept_legacy(
     nearest_branch, intercept = find_closest_branches_cpp(
         torch.from_numpy(gdata.skeleton_label_map(connect_nodes=True)).int(),
         torch.from_numpy(endpoints_yx).int(),
-        torch.from_numpy(endpoints_t).double(),
+        torch.from_numpy(endpoints_t).float(),
         max_distance,
         np.deg2rad(2 * angle_tolerance),
     )
@@ -1367,7 +1363,7 @@ def reconnect_endpoints(
     endpoints_to_endpoints_max_distance: float | None = None,
     intercept_snapping_distance: float | None = None,
     max_angle: float | None = None,
-    tangent: VGeoData.Key | npt.NDArray[np.float64] | None = None,
+    tangent: VGeoData.Key | Float1DArray | None = None,
     bspline: VGeoData.Key | None = None,
     inplace=False,
 ) -> VGraph:
@@ -1410,7 +1406,6 @@ def reconnect_endpoints(
         max_distance=if_none(arg.endpoints_to_endpoints_max_distance, arg.max_distance),
         max_angle=arg.max_angle,
         filter="exclusive",
-        tangent=arg.tangent,
     )
 
     new_edges, new_nodes, new_nodes_yx = find_endpoints_branches_intercept_legacy(
@@ -1430,7 +1425,7 @@ def reconnect_endpoints(
         for i, b in enumerate(branch):
             nodes = new_nodes[inv == i, 0]
             split_yx = new_nodes_yx[inv == i]
-            split_curve_id = graph.geometric_data().branch_closest_index(split_yx, b)
+            split_curve_id = graph.geodata.branch_closest_index(split_yx, b)[:, 0]
             nodes_order = np.argsort(split_curve_id)
             split_yx, split_curve_id = split_yx[nodes_order], split_curve_id[nodes_order]
             graph, new_nodes_id = graph.split_branch(b, split_curve_id, split_yx, return_node_ids=True, inplace=True)

@@ -1,9 +1,10 @@
-from typing import Iterable, Sequence
+from typing import Any, Sequence
 
 import numpy as np
 import pandas as pd
 import torch
-from glakit.geometry import IntRect, Point
+from glakit.geometry import PointArray
+from glakit.typing import Float1DArray, IntPairArray
 
 from ..cpp_extensions.fvt_cpp import compute_intercepts as compute_intercepts_cpp
 from ..cpp_extensions.fvt_cpp import extract_branches_geometry as extract_branches_geometry_cpp
@@ -239,7 +240,12 @@ def _check_eval_for_point(eval_for):
     return eval_for.int()
 
 
-def extract_bifurcations_parameters(branches_calibre, branches_tangent, branches_list, directed=True) -> pd.DataFrame:
+def extract_bifurcations_parameters(
+    branches_calibre: Sequence[np.ndarray[tuple[int], np.dtype[np.floating[Any]]]],
+    branches_tangent: Sequence[PointArray],
+    branches_list: IntPairArray,
+    directed=True,
+) -> pd.DataFrame:
     """
     Extracts the parameters of the bifurcations from the branches.
     """
@@ -249,8 +255,8 @@ def extract_bifurcations_parameters(branches_calibre, branches_tangent, branches
         adj_list[node0].append((branchID, False))  # The branch is outgoing from the node
         adj_list[node1].append((branchID, True))  # The branch is incident to the node
 
-    tangents = [b.data if b is not None and len(b.data) else None for b in branches_tangent]
-    calibres = [b.data if b is not None and len(b.data) else None for b in branches_calibre]
+    tangents: list[PointArray | None] = [_ if _.size else None for _ in branches_tangent]
+    calibres: list[Float1DArray | None] = [_ if _.size else None for _ in branches_calibre]
 
     bifurcations = []
     for nodeID, node_adjacency in enumerate(adj_list):
@@ -260,31 +266,31 @@ def extract_bifurcations_parameters(branches_calibre, branches_tangent, branches
             if directed:
                 b0 = [b for b, incident in node_adjacency if incident][0]
                 b1, b2 = [b for b, incident in node_adjacency if b != b0]
-                dir0 = (np.arctan2(*tangents[b0][-1]) + np.pi) % (2 * np.pi)
-                dir1 = np.arctan2(*tangents[b1][0])
-                dir2 = np.arctan2(*tangents[b2][0])
+                dir0 = (tangents[b0][-1].angle + np.pi) % (2 * np.pi)
+                dir1 = tangents[b1][0].angle
+                dir2 = tangents[b2][0].angle
                 c0 = np.mean(calibres[b0][-10:])
                 c1 = np.mean(calibres[b1][:10])
                 c2 = np.mean(calibres[b2][:10])
             else:
                 (b0, b0_incident), (b1, b1_incident), (b2, b2_incident) = node_adjacency
                 if b0_incident:
-                    dir0 = (np.arctan2(*tangents[b0][-1]) + np.pi) % (2 * np.pi)
+                    dir0 = (tangents[b0][-1].angle + np.pi) % (2 * np.pi)
                     c0 = np.mean(calibres[b0][-10:])
                 else:
-                    dir0 = np.arctan2(*tangents[b0][0])
+                    dir0 = tangents[b0][-1].angle
                     c0 = np.mean(calibres[b0][:10])
                 if b1_incident:
-                    dir1 = (np.arctan2(*tangents[b1][-1]) + np.pi) % (2 * np.pi)
+                    dir1 = (tangents[b1][-1].angle + np.pi) % (2 * np.pi)
                     c1 = np.mean(calibres[b1][-10:])
                 else:
-                    dir1 = np.arctan2(*tangents[b1][0])
+                    dir1 = tangents[b1][0].angle
                     c1 = np.mean(calibres[b1][:10])
                 if b2_incident:
-                    dir2 = (np.arctan2(*tangents[b2][-1]) + np.pi) % (2 * np.pi)
+                    dir2 = (tangents[b2][-1].angle + np.pi) % (2 * np.pi)
                     c2 = np.mean(calibres[b2][-10:])
                 else:
-                    dir2 = np.arctan2(*tangents[b2][0])
+                    dir2 = tangents[b2][0].angle
                     c2 = np.mean(calibres[b2][:10])
 
                 # Use the largest branch as the main branch

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import itertools
 from collections.abc import Sequence
-from typing import Any, ClassVar, NamedTuple, Self, TypeVar
+from typing import Any, ClassVar, Literal, NamedTuple, Self, TypeVar
 
 import numpy as np
 import numpy.typing as npt
@@ -17,6 +17,7 @@ from glakit.typing import Int1DArray, Int1DArrayLike, as_int_1d
 
 from ..utils.bezier import BezierCubic, BSpline, BSplineLike
 from ..utils.lookup_array import invert_lookup
+from ..utils.numpy import readonly
 
 
 class BranchGeoDataEditContext(NamedTuple):
@@ -42,21 +43,32 @@ type VBranchGeoDataLike[T: VBranchGeoDataBase] = np.ndarray | T
 
 
 class VBranchGeoDataBase:
-    """Base class for all branch geometric data attributes.
-
-    Subclasses are expected to be immutable numpy arrays (or subclasses of np.ndarray).
-    """
+    """Base mixin for all branch geometric data attributes."""
 
     _REGISTRY: ClassVar[dict[str, type[VBranchGeoDataBase]]] = {}
+    _ABSTRACT_BASES: ClassVar[set[str]] = {
+        "VBranchSkeletonData",
+        "VBranchTipData",
+        "VBranchSkeletonIndex",
+        "VBranchGeoData",
+    }
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        if not cls.__name__.startswith("_") and cls.__name__ not in (
-            "VBranchSkeletonData",
-            "VBranchTipData",
-            "VBranchSkeletonIndex",
-        ):
+        if not cls.__name__.startswith("_") and cls.__name__ not in VBranchGeoDataBase._ABSTRACT_BASES:
             VBranchGeoDataBase._REGISTRY[cls.__name__] = cls
+
+    def __new__(cls, data: Any = ()) -> Self:
+        return cls.from_numpy(data)
+
+    def __array_finalize__(self, obj: Any) -> None:
+        if obj is not None and np.shares_memory(self, obj):
+            self.flags.writeable = False  # type: ignore[attr-defined]
+
+    def __array_wrap__(self, out_arr: np.ndarray, context: Any = None, return_scalar: bool = False) -> Any:
+        if out_arr.ndim == 0:
+            return out_arr.item() if return_scalar else out_arr.view(np.ndarray)
+        return out_arr.view(np.ndarray)  # Prevent crash on  mean and other reduction due to writeable flag being False.
 
     @classmethod
     def get_registered_type(cls, name: str) -> type[VBranchGeoDataBase]:
@@ -65,23 +77,27 @@ class VBranchGeoDataBase:
         return cls._REGISTRY[name]
 
     @classmethod
+    def from_numpy(cls, arr: Any) -> Self:
+        """Reconstruct an instance from a pure numpy ndarray."""
+        raise NotImplementedError
+
+    def to_numpy(self) -> np.ndarray:
+        """Return a pure numpy ndarray representation for pickle-free serialization."""
+        return np.asarray(self)
+
+    @classmethod
     def empty(cls) -> Self:
         raise NotImplementedError
 
-    def copy(self) -> Self:
-        if isinstance(self, np.ndarray):
-            arr = np.array(self, copy=True).view(type(self))
-            arr.flags.writeable = False
-            return arr
-        raise NotImplementedError
+    def copy(self, order: Literal["C", "F", "A", "K"] | None = None) -> Self:
+        arr = np.array(self, copy=True, order=order or "K").view(type(self))  # type: ignore[arg-type]
+        return readonly(arr)  # type: ignore[return-value]
 
     def is_invalid(self, ctx: BranchGeoDataEditContext) -> str:
         return ""
 
     def is_empty(self) -> bool:
-        if isinstance(self, np.ndarray):
-            return self.size == 0
-        raise NotImplementedError
+        return np.asarray(self).size == 0
 
     def __bool__(self) -> bool:
         return not self.is_empty()
@@ -102,15 +118,6 @@ class VBranchGeoDataBase:
     def transform(self, projection: Transform, ctx: BranchGeoDataEditContext) -> Self:
         raise NotImplementedError
 
-    def to_numpy(self) -> np.ndarray:
-        """Return a pure numpy ndarray representation for pickle-free serialization."""
-        return np.asarray(self)
-
-    @classmethod
-    def from_numpy(cls, arr: np.ndarray) -> Self:
-        """Reconstruct an instance from a pure numpy ndarray."""
-        return cls(arr)  # type: ignore
-
     def __eq__(self, other: object) -> bool:
         return type(self) is type(other) and np.array_equal(np.asarray(self), np.asarray(other))
 
@@ -121,35 +128,34 @@ T_VBranchGeoData = TypeVar("T_VBranchGeoData", bound=VBranchGeoDataBase)
 # ==============================================================================
 #  1. SKELETON-ALIGNED DATA: shape (S, *P)
 # ==============================================================================
-class VBranchSkeletonData(VBranchGeoDataBase, np.ndarray):
-    """Base class for per-skeleton-point attributes of shape (S, *P)."""
+class VBranchSkeletonData(VBranchGeoDataBase):
+    """Base class for per-skeleton-point attributes of shape (S, ...) where S is the number of skeleton points.
+    When subclassing, you need to also inherit from a suitable numpy subclass (e.g. np.ndarray, IntPointMap, PointArray) to define the underlying data type.
+    """  # noqa: E501
 
     _ELEMENT_SHAPE: ClassVar[tuple[int, ...]] = ()
     _DTYPE: ClassVar[np.dtype[Any]] = np.dtype(np.float32)
 
-    def __new__(cls, data: npt.ArrayLike) -> Self:
-        arr = np.asarray(data, dtype=cls._DTYPE)
-        if arr.size == 0 and arr.ndim == 1:
-            arr = arr.reshape((0, *cls._ELEMENT_SHAPE))
+    @classmethod
+    def from_numpy(cls, arr: npt.ArrayLike) -> Self:
+        raw = np.asarray(arr, dtype=cls._DTYPE)
+        if raw.size == 0 and raw.ndim == 1:
+            raw = raw.reshape((0, *cls._ELEMENT_SHAPE))
         expected_ndim = 1 + len(cls._ELEMENT_SHAPE)
-        if arr.ndim != expected_ndim or arr.shape[1:] != cls._ELEMENT_SHAPE:
-            raise ValueError(f"{cls.__name__} expects shape (S, {cls._ELEMENT_SHAPE}), got {arr.shape}.")
-        obj = arr.copy().view(cls)
-        obj.flags.writeable = False
-        return obj
-
-    def __array_finalize__(self, obj: Any) -> None:
-        if obj is not None:
-            self.flags.writeable = False
+        if raw.ndim != expected_ndim or raw.shape[1:] != cls._ELEMENT_SHAPE:
+            raise ValueError(f"{cls.__name__} expects shape (S, {cls._ELEMENT_SHAPE}), got {raw.shape}.")
+        obj = raw.copy().view(cls)
+        return readonly(obj)  # type: ignore[return-value]
 
     @classmethod
     def empty(cls) -> Self:
-        return cls(np.empty((0, *cls._ELEMENT_SHAPE), dtype=cls._DTYPE))
+        return cls.from_numpy(np.empty((0, *cls._ELEMENT_SHAPE), dtype=cls._DTYPE))
 
     def is_invalid(self, ctx: BranchGeoDataEditContext) -> str:
-        if self.shape[0] != ctx.curve.shape[0]:
+        raw = np.asarray(self)
+        if raw.shape[0] != ctx.curve.shape[0]:
             return (
-                f"{type(self).__name__} length ({self.shape[0]}) must match branch curve length ({ctx.curve.shape[0]})."
+                f"{type(self).__name__} length ({raw.shape[0]}) must match branch curve length ({ctx.curve.shape[0]})."
             )
         return ""
 
@@ -173,15 +179,18 @@ class VBranchSkeletonData(VBranchGeoDataBase, np.ndarray):
     def transform(self, projection: Transform, ctx: BranchGeoDataEditContext) -> Self:
         return self
 
+    def __len__(self) -> int:
+        return np.asarray(self).shape[0]
 
-class VBranchCurvature(VBranchSkeletonData):
+
+class VBranchCurvature(VBranchSkeletonData, np.ndarray[tuple[int], np.dtype[np.float32]]):
     """Curvature scalar at each skeleton point: shape (S,)."""
 
     _ELEMENT_SHAPE = ()
     _DTYPE = np.dtype(np.float32)
 
 
-class VBranchCalibre(VBranchSkeletonData):
+class VBranchCalibre(VBranchSkeletonData, np.ndarray[tuple[int], np.dtype[np.float32]]):
     """Vessel calibre (diameter) at each skeleton point: shape (S,)."""
 
     _ELEMENT_SHAPE = ()
@@ -192,7 +201,7 @@ class VBranchCalibre(VBranchSkeletonData):
         return type(self)(np.asarray(self) * local_scale)
 
 
-class VBranchTangent(PointArray, VBranchSkeletonData):
+class VBranchTangent(VBranchSkeletonData, PointArray):
     """Unit tangent vector (dy, dx) at each skeleton point: shape (S, 2)."""
 
     _ELEMENT_SHAPE = (2,)
@@ -210,7 +219,7 @@ class VBranchTangent(PointArray, VBranchSkeletonData):
         return type(self)(p1 - p0)
 
 
-class VBranchBoundaries(IntPointMap, VBranchSkeletonData):
+class VBranchBoundaries(VBranchSkeletonData, IntPointMap):
     """Left and right vessel boundary coordinates at each skeleton point: shape (S, 2, 2)."""
 
     _ELEMENT_SHAPE = (2, 2)
@@ -223,32 +232,30 @@ class VBranchBoundaries(IntPointMap, VBranchSkeletonData):
         if self.is_empty():
             return self
         raw = np.asarray(self)
-        transformed = projection.transform(raw.reshape((-1, 2))).reshape(raw.shape)
-        return type(self)(np.rint(transformed))
+        transformed = projection.transform(raw.reshape((-1, 2))).round().reshape(raw.shape)
+        return type(self)(transformed)
 
 
 # ==============================================================================
 #  2. TIP DATA: shape (2, *P)
 # ==============================================================================
-class VBranchTipData(VBranchGeoDataBase, np.ndarray):
-    """Base class for branch endpoint attributes of shape (2, *P)."""
+class VBranchTipData(VBranchGeoDataBase):
+    """Base class for branch endpoint attributes of shape (2, ...).
+    When subclassing, you need to also inherit from a suitable numpy subclass (e.g. np.ndarray, IntPointMap, PointArray) to define the underlying data type.
+    """  # noqa: E501
 
     _ELEMENT_SHAPE: ClassVar[tuple[int, ...]] = ()
     _DTYPE: ClassVar[np.dtype[Any]] = np.dtype(np.float64)
     SKELETON_TYPE: ClassVar[type[VBranchSkeletonData] | None] = None
 
-    def __new__(cls, data: npt.ArrayLike) -> Self:
-        arr = np.asarray(data, dtype=cls._DTYPE)
+    @classmethod
+    def from_numpy(cls, arr: npt.ArrayLike) -> Self:
+        raw = np.asarray(arr, dtype=cls._DTYPE)
         expected_shape = (2, *cls._ELEMENT_SHAPE)
-        if arr.shape != expected_shape:
-            raise ValueError(f"{cls.__name__} expects shape {expected_shape}, got {arr.shape}.")
-        obj = arr.copy().view(cls)
-        obj.flags.writeable = False
-        return obj
-
-    def __array_finalize__(self, obj: Any) -> None:
-        if obj is not None:
-            self.flags.writeable = False
+        if raw.shape != expected_shape:
+            raise ValueError(f"{cls.__name__} expects shape {expected_shape}, got {raw.shape}.")
+        obj = raw.copy().view(cls)
+        return readonly(obj)  # type: ignore[return-value]
 
     @classmethod
     def _empty_tip(cls) -> np.ndarray:
@@ -304,8 +311,11 @@ class VBranchTipData(VBranchGeoDataBase, np.ndarray):
     def transform(self, projection: Transform, ctx: BranchGeoDataEditContext) -> Self:
         return self
 
+    def __len__(self) -> Literal[2]:
+        return 2
 
-class VBranchTipCalibre(VBranchTipData):
+
+class VBranchTipCalibre(VBranchTipData, np.ndarray[tuple[Literal[2]], np.dtype[np.float32]]):
     """Calibre at the two branch tips: shape (2,)."""
 
     _ELEMENT_SHAPE = ()
@@ -366,17 +376,12 @@ class VBranchTipTangent(VBranchTipData, PointArray):
 # ==============================================================================
 #  3. WHOLE-BRANCH DATA
 # ==============================================================================
-class VBranchSkeletonIndex(VBranchGeoDataBase, np.ndarray):
+class VBranchSkeletonIndex(VBranchGeoDataBase, np.ndarray[tuple[int], np.dtype[np.int64]]):
     """Base class for sorted 1D arrays of indices referencing skeleton points."""
 
-    def __new__(cls, data: Int1DArrayLike) -> Self:
-        arr = np.sort(as_int_1d(data)).view(cls)
-        arr.flags.writeable = False
-        return arr
-
-    def __array_finalize__(self, obj: Any) -> None:
-        if obj is not None:
-            self.flags.writeable = False
+    @classmethod
+    def from_numpy(cls, arr: Int1DArrayLike) -> Self:
+        return readonly(np.sort(as_int_1d(arr)).view(cls))
 
     @classmethod
     def empty(cls) -> Self:
@@ -437,15 +442,11 @@ class VBranchCurvatureRoots(VBranchSkeletonIndex):
 class VBranchBSpline(VBranchGeoDataBase, BSpline):
     """Cubic B-spline representation of a branch: ndarray of shape (N, 4, 2)."""
 
-    def __new__(cls, data: BSplineLike = ()) -> Self:
-        bs = BSpline.as_bspline(data, copy=True)
+    @classmethod
+    def from_numpy(cls, arr: BSplineLike = ()) -> Self:
+        bs = BSpline.as_bspline(arr, copy=True)
         obj = bs.view(cls)
-        obj.flags.writeable = False
-        return obj
-
-    def __array_finalize__(self, obj: Any) -> None:
-        if obj is not None:
-            self.flags.writeable = False
+        return readonly(obj)
 
     @classmethod
     def empty(cls) -> Self:

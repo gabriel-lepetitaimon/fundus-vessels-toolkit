@@ -95,7 +95,7 @@ def fundus_ROI(
         )
 
     if final_erosion > 0:
-        skmorph.binary_erosion(mask, skmorph.disk(final_erosion), out=mask)
+        skmorph.erosion(mask, skmorph.disk(final_erosion), out=mask)
 
     if check:
         if mask.sum() < mask.size * 0.6:

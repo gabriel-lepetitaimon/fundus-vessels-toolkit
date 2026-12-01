@@ -37,11 +37,10 @@ def fix_av_map(
     v_map = rasterize_tree(trees[1]) > 0
 
     if expand_labels_by > 0:
-        from skimage.morphology import disk
-        from skimage.morphology.binary import binary_dilation
+        from skimage.morphology import isotropic_dilation
 
-        a_map = binary_dilation(a_map, disk(expand_labels_by))
-        v_map = binary_dilation(v_map, disk(expand_labels_by))
+        a_map = isotropic_dilation(a_map, expand_labels_by)
+        v_map = isotropic_dilation(v_map, expand_labels_by)
 
     if force_initial_segmentation:
         seg_mask = av_map == 0
@@ -122,10 +121,11 @@ def draw_missing_connections(graph: VGraph, out: npt.NDArray, fill_value: int = 
     fill_value :
         The value to fill in the gaps. Default is 1.
     """
+    has_calibres = graph.geodata.has_branch_data(VGeoData.Keys.CALIBRES)
     for branch in graph.branches():
         mean_calibre = None
         curve = branch.curve()
-        calibres = c.data if (c := branch.geodata(VGeoData.Keys.CALIBRES)) is not None else None
+        calibres = branch.geodata(VGeoData.Keys.CALIBRES) if has_calibres else None
         n1, n2 = [node.coord() for node in branch.nodes()]
         for bezier in branch.bspline().filling_curves(n1, n2, smoothing=0.5):
             if bezier[0] == bezier[-1]:

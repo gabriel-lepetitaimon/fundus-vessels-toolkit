@@ -4,7 +4,7 @@ from typing import Dict, Literal, Tuple, overload
 import numpy as np
 import numpy.typing as npt
 from glakit.geometry import PointArray, PointArrayLike, as_points
-from glakit.typing import Float1DArrayLike, Float3DArray, Int1DArray, IntPairArray, as_float_1d
+from glakit.typing import Float1DArray, Float1DArrayLike, Float3DArray, Int1DArray, IntPairArray, as_float_1d
 from scipy.special import expit
 
 
@@ -366,15 +366,15 @@ def intercept_segment_norm_dist(
 
 @overload
 def nearest_point_on_segment(
-    p: npt.ArrayLike, a: npt.ArrayLike, b: npt.ArrayLike, *, return_distance: Literal[False] = False
-) -> npt.NDArray[np.float64]: ...
+    p: PointArrayLike, a: PointArrayLike, b: PointArrayLike, *, return_distance: Literal[False] = False
+) -> PointArrayLike: ...
 @overload
 def nearest_point_on_segment(
-    p: npt.ArrayLike, a: npt.ArrayLike, b: npt.ArrayLike, *, return_distance: Literal[True]
-) -> Tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]: ...
+    p: PointArrayLike, a: PointArrayLike, b: PointArrayLike, *, return_distance: Literal[True]
+) -> Tuple[PointArrayLike, Float1DArray]: ...
 def nearest_point_on_segment(
-    p: npt.ArrayLike, a: npt.ArrayLike, b: npt.ArrayLike, *, return_distance: bool = False
-) -> npt.NDArray[np.float64] | Tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
+    p: PointArrayLike, a: PointArrayLike, b: PointArrayLike, *, return_distance: bool = False
+) -> PointArrayLike | Tuple[PointArrayLike, Float1DArray]:
     """
     Return the nearest point on segment a-b to point p.
 
@@ -397,12 +397,12 @@ def nearest_point_on_segment(
     npt.NDArray[np.float64]
         The distances to the nearest points as an array of shape (P, S).
     """
-    p = np.atleast_2d(p).astype(float)
-    a = np.atleast_2d(a).astype(float)
-    b = np.atleast_2d(b).astype(float)
+    p = as_points(p)
+    a = as_points(a)
+    b = as_points(b)
 
-    ap = p[:, None, :] - a[None, :, :]
-    ab = b[None, :, :] - a[None, :, :]
+    ap = p[:, None] - a[None, :]
+    ab = b[None, :] - a[None, :]
     ab_squared = np.sum(ab**2, axis=-1) + 1e-10  # Prevent division by zero
     t = np.clip(np.sum(ap * ab, axis=-1) / ab_squared, 0, 1)
     nearest = a[None, :, :] + t[:, :, None] * ab
