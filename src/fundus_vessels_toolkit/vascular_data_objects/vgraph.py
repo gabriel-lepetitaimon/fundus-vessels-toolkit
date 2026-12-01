@@ -523,6 +523,11 @@ class VGraph:
         d.pop("_branch_refs", None)
         return d
 
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        self.__dict__.update(state)
+        self._node_refs = WeakSet()
+        self._branch_refs = WeakSet()
+
     def check_integrity(self, on_error: Literal["raise", "warn", "report"] = "report", *, stacklevel=1) -> CheckReport:
         """Check the integrity of the graph data.
 
