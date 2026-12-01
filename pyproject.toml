@@ -28,6 +28,7 @@ dependencies = [
     'torch-geometric',
 
     'fundus-toolkits-common',
+    'glakit @ git+https://github.com/gabriel-lepetitaimon/glakit.git',
 ]
 
 
