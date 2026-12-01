@@ -454,7 +454,7 @@ class VBranchBSpline(VBranchGeoDataBase, BSpline):
 
     def is_invalid(self, ctx: BranchGeoDataEditContext) -> str:
         curve = ctx.curve
-        if curve is None or len(curve) <= 1:
+        if curve is None or len(curve) <= 3:
             return "B-spline of a curve-less branch must be empty." if len(self) else ""
         if len(self) == 0:
             return "B-spline of a branch must have at least one segment."
