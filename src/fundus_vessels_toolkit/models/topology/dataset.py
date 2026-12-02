@@ -19,6 +19,7 @@ import numpy as np
 import numpy.typing as npt
 from glakit.color import RGB
 from glakit.geometry import IntRect, Point
+from glakit.profiling import watch
 from glakit.typing import Bool1DArray, Bool2DArray, Int1DArray, Int1DArrayLike
 from joblib import Parallel, delayed
 from numpy.random import MT19937, RandomState, SeedSequence
@@ -43,7 +44,6 @@ from ...utils import if_none
 from ...utils.exceptions import CheckReport
 from ...utils.nnet.experiment import ExperimentRun
 from ...utils.numpy import np_group_by
-from ...utils.profiling import watch
 from ...vascular_data_objects import VGeoData, VTree
 from .data import BranchDigraphData
 from .data_augmentation import AugmentationCfg, AugmentationField

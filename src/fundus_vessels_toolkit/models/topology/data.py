@@ -7,6 +7,7 @@ import numpy as np
 import numpy.typing as npt
 import torch
 from glakit.geometry import IntRect, Point, as_int_points
+from glakit.profiling import watch
 from torch import Tensor
 from torch_geometric.data import Data as PygData
 from torch_geometric.typing import OptTensor
@@ -21,7 +22,6 @@ from ...segment_to_graph.vbranch_digraph import (
     _VBranchDigraphWithAVProba,
 )
 from ...utils import if_none
-from ...utils.profiling import watch
 from ...utils.tree import tree_connected_components
 from ...vascular_data_objects import VGeoData
 from .data_augmentation import AugmentationCfg, AugmentationField, deteriorate_graph

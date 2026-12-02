@@ -16,12 +16,13 @@ from fundus_toolkits import AVLabel, FundusData
 if TYPE_CHECKING:
     from glakit.typing import Bool1DArray, Float1DArray, Int1DArray, IntPairArray, Tensor
 
+from glakit.profiling import watch
+
 from ..utils.cluster import reduce_clusters
 from ..utils.data_io import load_numpy_dict, save_numpy_dict
 from ..utils.lookup_array import create_removal_lookup, invert_complete_lookup
 from ..utils.math import curve_length
 from ..utils.numpy import Sparse2DAccessor, bit_invert, np_first_true, np_groupby_mean
-from ..utils.profiling import watch
 from ..utils.rasterization import rasterize_line, rasterize_topology
 from ..vascular_data_objects import VGeoData, VGraph, VTree, VTreeBranch
 from .graph_simplification import extend_topology, simplify_passing_nodes

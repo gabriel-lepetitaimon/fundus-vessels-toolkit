@@ -11,10 +11,10 @@ import numpy as np
 import numpy.typing as npt
 import torch
 from glakit.geometry import IntPoint, Point
+from glakit.profiling import watch
 from skimage.morphology import isotropic_erosion
 
 from fundus_toolkits import AVLabel, FundusData
-from fundus_vessels_toolkit.utils.profiling import watch
 
 from ..segment_to_graph.av_tree_parsing import assign_av_label, assign_av_label_centerline
 from ..segment_to_graph.geometry_parsing import derive_tips_geometry_from_curve_geometry

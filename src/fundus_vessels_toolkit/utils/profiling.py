@@ -14,7 +14,7 @@ class ProfilerWatch:
         self._filename = stack.f_code.co_filename + ":" + str(stack.f_lineno)
         self.name = name
         self.profiler = profiler
-        self.t0 = 0
+        self.t0 = -1
         self.sub_watches = {}
         self._profiler_token: Token[ProfilerWatch | None] | None = None
         self.dt = perf_counter() - t0
@@ -27,10 +27,13 @@ class ProfilerWatch:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
+        if self.t0 < 0:
+            return
         self.total_time += perf_counter() - self.t0
         if self._profiler_token is not None:
             self.profiler._current_watch.reset(self._profiler_token)
         self.runs += 1
+        self.t0 = -1
 
     def sub(self, name="", stack_level=0):
         if name in self.sub_watches:
@@ -145,7 +148,8 @@ def watch(name, sub: bool = True) -> ProfilerWatch:
 
 
 class Profiler:
-    def __init__(self, reset=True, print=True):
+    def __init__(self, name: str | None = None, reset=True, print=True):
+        self.name = name
         self.print = print
         self.reset = reset
         self._profiler_token = None
@@ -156,10 +160,15 @@ class Profiler:
         if self.reset:
             self.reset_watches()
         self._profiler_token = _current_profiler.set(self)
+        if self.name:
+            self.get(self.name, sub=False, stack_level=1).__enter__()
+        return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         if self._profiler_token is not None:
             _current_profiler.reset(self._profiler_token)
+        for watch in self.watches.values():
+            watch.__exit__(exc_type, exc_val, exc_tb)
         if self.print:
             self.print_all()
 
@@ -188,6 +197,7 @@ class Profiler:
         console = Console(highlight=False, width=width)
         for watch in self.watches.values():
             console.print(watch.pretty_print())
+        console.file.flush()
 
     def timing(self, step: str | tuple[str, ...], *, avg=True) -> float:
         if isinstance(step, str):

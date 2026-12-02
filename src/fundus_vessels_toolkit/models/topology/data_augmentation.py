@@ -5,6 +5,7 @@ from typing import Annotated, Any, Literal, Optional, Self
 import numpy as np
 import numpy.typing as npt
 from glakit.geometry import IntRect
+from glakit.profiling import watch
 from pydantic import Field
 
 from fundus_toolkits.transform import (
@@ -24,7 +25,6 @@ from ...segment_to_graph.graph_simplification import (
 from ...segment_to_graph.vbranch_digraph import VBranchDigraph
 from ...utils.nnet.experiment import ExpCfgBaseModel
 from ...utils.nnet.optuna import BoolDefaultValidator
-from ...utils.profiling import watch
 from ...vascular_data_objects import VGeoData, VGraph, VGraphBranch, VTree
 
 
