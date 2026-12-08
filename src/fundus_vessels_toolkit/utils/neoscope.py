@@ -25,6 +25,8 @@ def draw_graph(
     node_color: Literal["av", "subgraph", "node"] = "av",
     branch_labels: bool | list[str] = False,
     node_labels: bool | list[str] = False,
+    *,
+    dash_interpolate: bool = True,
 ) -> GraphLayer:
     """Draw a vascular graph using neoscope.
 
@@ -66,16 +68,16 @@ def draw_graph(
         filled_bsplines = []
         for b, bspline in enumerate(bsplines):
             n0, n1 = graph.branch_list[b]
-            with watch("bspline.filling_curves() bkbkbkbkbkbkbkaksodjasf askjfn  aslkfn "):
-                with watch("bspline.filling_curves() bkbkbkbkbkbkbkaksodjasf askjfn  aslkfn "):
-                    with watch("bspline.filling_curves() bkbkbkbkbkbkbkaksodjasf askjfn  aslkfn "):
-                        fillings = bspline.filling_curves(
-                            geodata.node_coord(int(n0)), geodata.node_coord(int(n1)), smoothing=0.5
-                        )
-            filled_bspline: list[tuple[BSpline, str | None]] = [(BSpline(fillings[0]), "7")]
-            for filling, curve in zip(fillings[1:], bspline, strict=True):
-                filled_bspline.append((BSpline(curve), None))
-                filled_bspline.append((BSpline(filling), "7"))
+            n0, n1 = geodata.node_coord(int(n0)), geodata.node_coord(int(n1))
+            if dash_interpolate:
+                with watch("bspline.filling_curves()"):
+                    fillings = bspline.filling_curves(n0, n1, smoothing=0.5)
+                filled_bspline: list[tuple[BSpline, str | None]] = [(BSpline(fillings[0]), "7")]
+                for filling, curve in zip(fillings[1:], bspline, strict=True):
+                    filled_bspline.append((BSpline(curve), None))
+                    filled_bspline.append((BSpline(filling), "7"))
+            else:
+                filled_bspline = [(bspline.interpolate(n0, n1, smoothing=0.5), None)]
             filled_bsplines.append(filled_bspline)
 
         with watch("Build GraphLayer"):
