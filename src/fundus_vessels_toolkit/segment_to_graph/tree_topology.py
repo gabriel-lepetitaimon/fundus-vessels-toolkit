@@ -40,7 +40,7 @@ def transfer_topology(
     else:
         art_branches, vei_branches = [], []
         for subtree in src.branch_ids_by_subtree():
-            av = np.bincount(src.branch_attr.loc[subtree, "av"].to_numpy(), minlength=3)
+            av = np.bincount(src.branch_attr.loc[subtree, "av"].to_numpy().astype(np.int_), minlength=3)
             if av[AVLabel.ART] >= av[AVLabel.VEI]:
                 art_branches.extend(subtree)
             else:

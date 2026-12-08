@@ -17,9 +17,9 @@ from .bezier import BSpline
 
 AV_COLORS: Dict[AVLabel, str] = {
     AVLabel.BKG: "grey",
-    AVLabel.ART: "coral",
-    AVLabel.VEI: "cornflowerblue",
-    AVLabel.BOTH: "darkorchid",
+    AVLabel.ART: "red",
+    AVLabel.VEI: "blue",
+    AVLabel.BOTH: "purple",
     AVLabel.UNK: "green",
 }
 

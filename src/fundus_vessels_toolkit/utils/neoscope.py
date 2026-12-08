@@ -66,10 +66,12 @@ def draw_graph(
         filled_bsplines = []
         for b, bspline in enumerate(bsplines):
             n0, n1 = graph.branch_list[b]
-            with watch("bspline.filling_curves()"):
-                fillings = bspline.filling_curves(
-                    geodata.node_coord(int(n0)), geodata.node_coord(int(n1)), smoothing=0.5
-                )
+            with watch("bspline.filling_curves() bkbkbkbkbkbkbkaksodjasf askjfn  aslkfn "):
+                with watch("bspline.filling_curves() bkbkbkbkbkbkbkaksodjasf askjfn  aslkfn "):
+                    with watch("bspline.filling_curves() bkbkbkbkbkbkbkaksodjasf askjfn  aslkfn "):
+                        fillings = bspline.filling_curves(
+                            geodata.node_coord(int(n0)), geodata.node_coord(int(n1)), smoothing=0.5
+                        )
             filled_bspline: list[tuple[BSpline, str | None]] = [(BSpline(fillings[0]), "7")]
             for filling, curve in zip(fillings[1:], bspline, strict=True):
                 filled_bspline.append((BSpline(curve), None))
