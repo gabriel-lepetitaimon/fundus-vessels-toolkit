@@ -72,12 +72,12 @@ def draw_graph(
             if dash_interpolate:
                 with watch("bspline.filling_curves()"):
                     fillings = bspline.filling_curves(n0, n1, smoothing=0.5)
-                filled_bspline: list[tuple[BSpline, str | None]] = [(BSpline(fillings[0]), "7")]
+                filled_bspline: list[tuple[BSpline, str | None]] | BSpline = [(BSpline(fillings[0]), "7")]
                 for filling, curve in zip(fillings[1:], bspline, strict=True):
                     filled_bspline.append((BSpline(curve), None))
                     filled_bspline.append((BSpline(filling), "7"))
             else:
-                filled_bspline = [(bspline.interpolate(n0, n1, smoothing=0.5), None)]
+                filled_bspline = bspline.interpolate(n0, n1, smoothing=0.5)
             filled_bsplines.append(filled_bspline)
 
         with watch("Build GraphLayer"):
