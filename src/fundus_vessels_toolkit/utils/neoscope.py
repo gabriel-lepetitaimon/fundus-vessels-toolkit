@@ -65,20 +65,20 @@ def draw_graph(
 
         with watch("Fetch BSplines"):
             bsplines = graph.geodata.branch_bspline(recompute_if_missing=True)
-        filled_bsplines = []
-        for b, bspline in enumerate(bsplines):
-            n0, n1 = graph.branch_list[b]
-            n0, n1 = geodata.node_coord(int(n0)), geodata.node_coord(int(n1))
-            if dash_interpolate:
-                with watch("bspline.filling_curves()"):
+        with watch("Combine BSplines"):
+            filled_bsplines = []
+            for b, bspline in enumerate(bsplines):
+                n0, n1 = graph.branch_list[b]
+                n0, n1 = geodata.node_coord(int(n0)), geodata.node_coord(int(n1))
+                if dash_interpolate:
                     fillings = bspline.filling_curves(n0, n1, smoothing=0.5)
-                filled_bspline: list[tuple[BSpline, str | None]] | BSpline = [(BSpline(fillings[0]), "7")]
-                for filling, curve in zip(fillings[1:], bspline, strict=True):
-                    filled_bspline.append((BSpline(curve), None))
-                    filled_bspline.append((BSpline(filling), "7"))
-            else:
-                filled_bspline = bspline.interpolate(n0, n1, smoothing=0.5)
-            filled_bsplines.append(filled_bspline)
+                    filled_bspline: list[tuple[BSpline, str | None]] | BSpline = [(BSpline(fillings[0]), "7")]
+                    for filling, curve in zip(fillings[1:], bspline, strict=True):
+                        filled_bspline.append((BSpline(curve), None))
+                        filled_bspline.append((BSpline(filling), "7"))
+                else:
+                    filled_bspline = bspline.interpolate(n0, n1, smoothing=0.5)
+                filled_bsplines.append(filled_bspline)
 
         with watch("Build GraphLayer"):
             layer = GraphLayer(
