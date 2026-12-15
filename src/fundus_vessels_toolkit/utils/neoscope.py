@@ -21,8 +21,8 @@ AV_COLORS: dict[AVLabel, RGB] = {
 def draw_graph(
     graph: VGraph,
     branch_mode: Literal["bspline", "line", "curve", "auto"] = "auto",
-    branch_color: Literal["av", "subgraph", "branch"] = "av",
-    node_color: Literal["av", "subgraph", "node"] = "av",
+    branch_color: Literal["av", "subgraph", "branch", "artery", "vein"] = "av",
+    node_color: Literal["av", "subgraph", "node", "artery", "vein", "same"] = "same",
     branch_labels: bool | list[str] = False,
     node_labels: bool | list[str] = False,
     *,
@@ -37,9 +37,20 @@ def draw_graph(
         branch_mode:
             The mode to use for drawing branches. Options are "bspline", "line", or "curve".
         branch_color:
-            The color to use for drawing branches. Options are "av", "subtree", or "branch".
+            The color to use for drawing branches. Options are:
+                - "av": color branches based on artery/vein classification.
+                - "subgraph": color branches based on connected components.
+                - "branch": color all branches the same color.
+                - "artery": color all branches as arteries.
+                - "vein": color all branches as veins.
         node_color:
-            The color to use for drawing nodes. Options are "av", "subtree", or "node".
+            The color to use for drawing nodes. Options are:
+                - "av": color nodes based on artery/vein classification.
+                - "subgraph": color nodes based on connected components.
+                - "node": color all nodes the same color.
+                - "artery": color all nodes as arteries.
+                - "vein": color all nodes as veins.
+                - "same": color nodes based on branch_color.
         branch_labels:
             Whether to display labels on the branches.
         node_labels:
@@ -96,6 +107,24 @@ def draw_graph(
             )
 
         with watch("Colorize GraphLayer"):
+            if branch_color == "av":
+                if "av" in graph.branch_attr:
+                    layer.edges.color = graph.branch_attr["av"].fillna(0).map(AV_COLORS).to_dict()
+            elif branch_color == "subgraph":
+                cmap = colormap()
+                branch_colormap = {}
+                for branch, subgraph in enumerate(graph.subgraph_branch_labels()):
+                    branch_colormap[branch] = cmap[subgraph % len(cmap)]
+                layer.edges.color = branch_colormap
+            elif branch_color == "artery":
+                layer.edges.color = AV_COLORS[AVLabel.ART]
+            elif branch_color == "vein":
+                layer.edges.color = AV_COLORS[AVLabel.VEI]
+            elif branch_color != "branch":
+                layer.edges.color = "#666"
+
+            if node_color == "same":
+                node_color = branch_color if branch_color != "branch" else "node"
             if node_color == "av":
                 if "av" in graph.node_attr:
                     layer.nodes.color = graph.node_attr["av"].fillna(0).map(AV_COLORS).to_dict()
@@ -106,20 +135,12 @@ def draw_graph(
                     for node in nodes:
                         node_colormap[node] = cmap[node % len(cmap)]
                 layer.nodes.color = node_colormap
+            elif node_color == "artery":
+                layer.nodes.color = AV_COLORS[AVLabel.ART]
+            elif node_color == "vein":
+                layer.nodes.color = AV_COLORS[AVLabel.VEI]
             elif node_color != "node":
                 layer.nodes.color = "#666"
-
-            if branch_color == "av":
-                if "av" in graph.branch_attr:
-                    layer.edges.color = graph.branch_attr["av"].fillna(0).map(AV_COLORS).to_dict()
-            elif branch_color == "subgraph":
-                cmap = colormap()
-                branch_colormap = {}
-                for branch, subgraph in enumerate(graph.subgraph_branch_labels()):
-                    branch_colormap[branch] = cmap[subgraph % len(cmap)]
-                layer.edges.color = branch_colormap
-            elif branch_color != "branch":
-                layer.edges.color = "#666"
 
         return layer
 
@@ -127,8 +148,8 @@ def draw_graph(
 def draw_tree(
     tree: VTree,
     branch_mode: Literal["bspline", "line", "curve", "auto"] = "auto",
-    branch_color: Literal["av", "subgraph", "branch"] = "av",
-    node_color: Literal["av", "subgraph", "node"] = "av",
+    branch_color: Literal["av", "subgraph", "branch", "artery", "vein"] = "av",
+    node_color: Literal["av", "subgraph", "node", "artery", "vein", "same"] = "same",
     branch_labels: bool | list[str] = False,
     node_labels: bool | list[str] = False,
     dir: Literal["blood"] | bool = True,
@@ -142,9 +163,9 @@ def draw_tree(
         branch_mode:
             The mode to use for drawing branches. Options are "bspline", "line", or "curve".
         branch_color:
-            The color to use for drawing branches. Options are "av", "subtree", or "branch".
+            The color to use for drawing branches.
         node_color:
-            The color to use for drawing nodes. Options are "av", "subtree", or "node".
+            The color to use for drawing nodes.
         branch_labels:
             Whether to display labels on the branches.
         node_labels:

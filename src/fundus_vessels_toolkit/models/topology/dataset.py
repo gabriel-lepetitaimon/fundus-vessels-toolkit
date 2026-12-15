@@ -620,7 +620,7 @@ class SampleSource:
                                 fundus.update(av=graph_path, crop_pad=src_roi, reshape_method="resize", inplace=True)
                             if mask_optic_disc:
                                 with watch("remove OD from vessels"):
-                                    fundus.remove_od_from_vessels(shrink_factor=0.2, mask_roi=True, inplace=True)
+                                    fundus.remove_od_from_vessels(shrink_factor=0.05, mask_roi=True, inplace=True)
                             else:
                                 fundus.apply_roi_mask(inplace=True)
                             if graph_version in output_sample.av_maps:

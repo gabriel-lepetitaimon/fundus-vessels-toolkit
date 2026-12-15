@@ -86,10 +86,12 @@ line-length = 120
 
 [tool.ruff.isort]
 known-first-party = [
+    "glakit",
     "fundus_vessels_toolkit",
     "fundus_toolkits",
     "fundus_odmac_toolkit",
     "fundus_lesions_toolkit",
+    "neoscope",
 ]
 section-order = [
     "future",

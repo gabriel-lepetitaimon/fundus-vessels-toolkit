@@ -823,7 +823,7 @@ def naive_infer_roots(
             successors_id_dirs = list_adjacent_branches(node)
             successors_id_dirs = successors_id_dirs[~np.isin(successors_id_dirs[:, ID], ancestors)]
             successors = successors_id_dirs[:, ID]
-            succ_dirs = successors_id_dirs[:, DIR]
+            succ_dirs = successors_id_dirs[:, DIR].astype(bool)
             acst_dirs = branch_dirs[ancestors]
 
             # 4'. For each successor, determine the best ancestor base on branch direction

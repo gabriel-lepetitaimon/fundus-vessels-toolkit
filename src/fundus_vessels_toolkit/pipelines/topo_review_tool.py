@@ -2,26 +2,28 @@ from copy import copy
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import List, Literal, Optional, overload
+from typing import Literal, overload
 
 import numpy as np
 from ipywidgets import HTML, Button, GridBox, Label, Layout
-from jppype import Mosaic, vscode_theme
 
+import neoscope as ns
 from fundus_odmac_toolkit import segment_od_mac
-from fundus_toolkits import FundusData, Rect
+from fundus_toolkits import AVLabel, FundusData
 from fundus_toolkits.transform import ResizeTranslation
 from fundus_toolkits.utils.data_io import most_common_image_ext
-from fundus_vessels_toolkit.vascular_data_objects.fundus_data import AVLabel
 from fundus_vessels_toolkit.vmatching.registration import naive_register_trees
+from glakit.geometry import IntRect, Point
+from glakit.typing import DefaultKey, TypedKey
+from neoscope.base import ClickEvent
 
 from ..models import segment_av
-from ..pipelines.avseg_to_tree import GNNAVSegToTree, NaiveAVSegToTree
+from ..pipelines.avseg_to_tree import NaiveAVSegToTree
 from ..segment_to_graph.av_tree_parsing import naive_infer_roots
 from ..segment_to_graph.graph_simplification import merge_nodes_by_distance, simplify_passing_nodes
 from ..segment_to_graph.tree_simplification import disconnect_crossing
 from ..segment_to_graph.tree_topology import TopologicalLabel, TreeTopology, transfer_topology
-from ..utils.jppype import draw_tree
+from ..utils.neoscope import draw_tree
 from ..vascular_data_objects.vgraph import NodeIndices
 from ..vascular_data_objects.vtree import VTree, VTreeNode
 
@@ -48,7 +50,7 @@ class BranchSelection:
 
 @dataclass
 class AnnotationContext:
-    force_roots: List[VTreeNode] = field(default_factory=list)
+    force_roots: list[VTreeNode] = field(default_factory=list)
 
     def copy_to(self, tree: VTree) -> "AnnotationContext":
         return AnnotationContext(
@@ -68,6 +70,18 @@ class AnnotationState:
     def tree_ctx(self, artery: bool) -> tuple[VTree, AnnotationContext]:
         art = 0 if artery else 1
         return self.trees[art], self.annotation_ctx[art]
+
+
+M_FUNDUS = TypedKey("only_fundus", ns.View2D)
+M_ART_VEI_TREES = TypedKey("all", ns.View2D)
+M_ART_TREE = TypedKey("art_tree", ns.View2D)
+M_ART_TOPO_MAP = TypedKey("art_seg", ns.View2D)
+M_VEI_TREE = TypedKey("vei_tree", ns.View2D)
+M_VEI_TOPO_MAP = TypedKey("vei_seg", ns.View2D)
+
+BACKGROUND = DefaultKey("fundus", ns.layers.Image)
+TREE = DefaultKey("tree", ns.layers.Graph)
+TOPO_MAP = DefaultKey("topo_map", ns.layers.Image)
 
 
 # TODO: Restore branch from initial tree (Ctrl + Left click)
@@ -111,11 +125,22 @@ class ReviewTool:
         self.av2tree = av2tree or NaiveAVSegToTree(mask_optic_disc=False)
         self.av2tree_pred = NaiveAVSegToTree(mask_optic_disc=False)
 
-        self.mosaic = Mosaic((2, 3), rows_titles=["Art", "Vei"], cell_height=height // 2)
-        self.mosaic[0, 1].on_click(partial(self.handle_click, artery=True))
-        self.mosaic[1, 1].on_click(partial(self.handle_click, artery=False))
-        self.mosaic[0, 2].on_click(partial(self.print_topo_info, art=0))
-        self.mosaic[1, 2].on_click(partial(self.print_topo_info, art=1))
+        self.mosaic = ns.Mosaic((2, 3), rows_titles=["Art", "Vei"], height=height)
+        self.mosaic[M_FUNDUS] = ns.View2D()
+        self.mosaic[M_ART_TREE] = ns.View2D()
+        self.mosaic[M_ART_TOPO_MAP] = ns.View2D()
+        self.mosaic[M_ART_VEI_TREES] = ns.View2D()
+        self.mosaic[M_VEI_TREE] = ns.View2D()
+        self.mosaic[M_VEI_TOPO_MAP] = ns.View2D()
+        self.mosaic.sync()
+
+        self.mosaic[M_ART_TREE].on_click(partial(self.handle_click, artery=True))
+        self.mosaic[M_VEI_TREE].on_click(partial(self.handle_click, artery=False))
+        self.mosaic[M_ART_TOPO_MAP].on_click(partial(self.print_topo_info, art=0))
+        self.mosaic[M_VEI_TOPO_MAP].on_click(partial(self.print_topo_info, art=1))
+
+        for topo_view in self.mosaic[[M_ART_TOPO_MAP, M_VEI_TOPO_MAP]]:
+            topo_view[BACKGROUND].brightness = 0.5
 
         self.label = Label(value="")
         btn_layout = Layout(width="80px")
@@ -188,7 +213,7 @@ class ReviewTool:
         )
 
         view = GridBox(
-            children=[buttons, self.mosaic.draw_mosaic(), self.debug_output],
+            children=[buttons, self.mosaic.anywidget(), self.debug_output],
             layout=Layout(
                 width="100%",
                 grid_template_columns="100%",
@@ -230,15 +255,12 @@ class ReviewTool:
         self.trees_from_av_pred = self.av2tree_pred(fundus)
 
         # Draw fundus
-        self.mosaic[0, 0].add_image(fundus.image, name="fundus")
-        fundus.draw(view=self.mosaic[1, 0])
-        # self.mosaic[1, 0].add_image(fundus.image, name="fundus")
-        self.mosaic[0, 1].add_image(fundus.image, name="fundus")
-        self.mosaic[1, 1].add_image(fundus.image, name="fundus")
+        for view in self.mosaic[[M_FUNDUS, M_ART_TREE, M_ART_TOPO_MAP, M_VEI_TREE, M_VEI_TOPO_MAP]]:
+            view[BACKGROUND].image = fundus.image
+        self.mosaic[M_ART_VEI_TREES]["fundus"] = fundus.neoscope()
 
         # Load or compute trees
         self.load_saved_trees(draw=False)
-
         self.draw_trees()
 
     def load_saved_trees(self, draw=True) -> tuple[VTree, VTree]:
@@ -302,7 +324,7 @@ class ReviewTool:
         transform = ResizeTranslation(s=self.fundus_scale_factor)
         trees = tuple(tree.transform(transform) for tree in trees)  # type: ignore
         for tree in trees:
-            tree.geometric_data()._domain = Rect.from_size(self.fundus.shape)
+            tree.geometric_data()._domain = IntRect(self.fundus.shape)
         return trees
 
     def save_trees(self, sanity_check=True):
@@ -377,15 +399,11 @@ class ReviewTool:
 
     def draw_trees(self, which: Literal["artery", "vein", "both"] = "both"):
         if which in ("artery", "both"):
-            draw_tree(self.trees[0], view=self.mosaic[0, 1], artery=True, bspline_dir=True)
-            draw_tree(
-                self.trees[0], name="art", view=self.mosaic[1, 0], artery=True, interactive=True, bspline_dir=True
-            )
+            self.mosaic[M_ART_TREE][TREE] = draw_tree(self.trees[0], branch_color="artery")
+            self.mosaic[M_ART_VEI_TREES][TREE] = draw_tree(self.trees[0], branch_color="artery")  # Enable interactive
         if which in ("vein", "both"):
-            draw_tree(self.trees[1], view=self.mosaic[1, 1], artery=False, bspline_dir=True)
-            draw_tree(
-                self.trees[1], name="vein", view=self.mosaic[1, 0], artery=False, interactive=True, bspline_dir=True
-            )
+            self.mosaic[M_VEI_TREE][TREE] = draw_tree(self.trees[1], branch_color="vein")
+            self.mosaic[M_ART_VEI_TREES][TREE] = draw_tree(self.trees[1], branch_color="vein")  # Enable interactive
 
         for i, tree in enumerate(self.trees):
             if (which == "vein" and i == 0) or (which == "artery" and i == 1):
@@ -406,12 +424,8 @@ class ReviewTool:
                     continue
 
                 alpha[mask] = 1 - 0.8 * (subtree_topo / subtree_topo.max())
-
-            alpha = alpha[:, :, None]
-
-            img = self.fundus.image.transpose(1, 2, 0) * 0.5
-            img = (1 - alpha) * img + alpha * color_map
-            self.mosaic[i, 2].add_image(img, name="topo_map")
+            img = np.concatenate([color_map, alpha[..., None]], axis=2)
+            self.mosaic[TypedKey((i, int(2)), ns.View2D)][TOPO_MAP].image = img
 
     def print_topo_info(self, event, art):
         y, x = int(event["y"]), int(event["x"])
@@ -491,10 +505,9 @@ class ReviewTool:
     ##########################################################################
     # === CLICK HANDLERS ===
     ##########################################################################
-    def handle_click(self, event, artery: bool):
+    def handle_click(self, event: ClickEvent, artery: bool):
         tree, ctx = self.state.tree_ctx(artery)
-        yx = (event["y"], event["x"])
-
+        yx = event.cursor
         self.debug_info.clear()
         self.debug_info["event"] = event
         self.debug_info["artery"] = artery
@@ -510,7 +523,7 @@ class ReviewTool:
 
         modified_tree: Literal["artery", "vein", "both", "none"] = "artery" if artery else "vein"
         try:
-            if event["button"] == 0 and event["modifiers"] == ["alt"]:  # Left click + Alt
+            if event.mouse_button == "left" and event.modifiers == ("alt",):  # Left click + Alt
                 match self.connect_branches(tree, yx, ctx, artery):
                     case "invalid":
                         modified_tree = "none"
@@ -519,31 +532,29 @@ class ReviewTool:
                     case "connected":
                         pass
 
-            if event["button"] == 0 and event["modifiers"] == ["shift"]:  # Left click + Shift
+            if event.mouse_button == "left" and event.modifiers == ("shift",):  # Left click + Shift
                 if not self.add_node(tree, yx, ctx):
                     modified_tree = "none"
-            elif event["button"] == 0 and "ctrl" in event["modifiers"]:  # Left click + Ctrl
-                if not self.add_branch_from_av(tree, yx, pred_av="shift" in event["modifiers"], ctx=ctx):
+            elif event.mouse_button == "left" and "ctrl" in event.modifiers:  # Left click + Ctrl
+                if not self.add_branch_from_av(tree, yx, pred_av="shift" in event.modifiers, ctx=ctx):
                     modified_tree = "none"
-            elif event["button"] == 2 and event["modifiers"] == []:  # Right click
+            elif event.mouse_button == "right" and event.modifiers == ():  # Right click
                 if not self.simplify_nodes(tree, yx):
                     modified_tree = "none"
-            elif event["button"] == 2 and event["modifiers"] == ["shift"]:  # Right click + Shift
+            elif event.mouse_button == "right" and event.modifiers == ("shift",):  # Right click + Shift
                 if not self.disconnect_crossing(tree, yx, ctx):
                     modified_tree = "none"
-            elif event["button"] == 2 and (
-                "alt" in event["modifiers"] or "ctrl" in event["modifiers"]
-            ):  # Right click + Alt/Ctrl
-                subtree = "ctrl" in event["modifiers"]
+            elif event.mouse_button == "right" and ("alt" in event.modifiers or "ctrl" in event.modifiers):
+                # Right click + Alt/Ctrl
+                subtree = "ctrl" in event.modifiers
                 if not self.delete_branch(tree, yx, ctx, subtree=subtree):
                     modified_tree = "none"
-            elif event["button"] == 1 and event["modifiers"] == []:  # Middle click
+            elif event.mouse_button == "middle" and event.modifiers == ():  # Middle click
                 if not self.toggle_force_root(tree, yx, ctx):
                     modified_tree = "none"
-            elif event["button"] == 1 and (
-                "alt" in event["modifiers"] or "ctrl" in event["modifiers"]
-            ):  # Middle click + Alt/Ctrl
-                subtree = "ctrl" in event["modifiers"]
+            elif event.mouse_button == "middle" and ("alt" in event.modifiers or "ctrl" in event.modifiers):
+                # Middle click + Alt/Ctrl
+                subtree = "ctrl" in event.modifiers
                 if self.swap_av(artery, yx, subtree=subtree):
                     modified_tree = "both"
                 else:
@@ -566,7 +577,7 @@ class ReviewTool:
             roots_pos.append([t.node_coord()[n.id] if n.is_valid() else None for n in c.force_roots])
         self.debug_info["new_roots_pos"] = roots_pos
 
-    def add_node(self, tree: VTree, yx: tuple[int, int], ctx: AnnotationContext) -> bool:
+    def add_node(self, tree: VTree, yx: Point, ctx: AnnotationContext) -> bool:
         branch_id, dist, curve_id = self._closest_branch(tree, yx)
         if dist > 20:
             return False
@@ -575,7 +586,7 @@ class ReviewTool:
         self.infer_roots(tree, ctx, inplace=True)
         return True
 
-    def add_branch_from_av(self, tree: VTree, yx: tuple[int, int], pred_av: bool, ctx: AnnotationContext) -> bool:
+    def add_branch_from_av(self, tree: VTree, yx: Point, pred_av: bool, ctx: AnnotationContext) -> bool:
         art = 0 if tree == self.state.trees[0] else 1
         trees = self.trees_from_av_pred if pred_av else self.trees_from_av
         assert trees is not None, "AV trees have not been computed yet."

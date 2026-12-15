@@ -693,9 +693,9 @@ class VGeoData:
         closest_index, closest_distance = self.branch_closest_index(
             pts, branch_ids=None, return_distance=True, interpolate=interpolate
         )
-        closest_branch = np.argmin(closest_distance, axis=0)
-        closest_index = closest_index[closest_branch, np.arange(pts.shape[0])]
-        closest_distance = closest_distance[closest_branch, np.arange(pts.shape[0])]
+        closest_branch = np.argmin(closest_distance, axis=1)
+        closest_index = closest_index[np.arange(pts.shape[0]), closest_branch]
+        closest_distance = closest_distance[np.arange(pts.shape[0]), closest_branch]
 
         closest = np.stack((closest_branch, closest_index), axis=1)
         return closest if not return_distance else (closest, closest_distance)
@@ -1364,7 +1364,7 @@ class VGeoData:
                 for b in branch_ids:
                     b = int(b)
                     curve = self.branch_curve(b)
-                    if curve is None or len(curve) <= 3:
+                    if curve is None or len(curve) < 3:
                         bsplines.append(VBranchBSpline.empty())
                         continue
 

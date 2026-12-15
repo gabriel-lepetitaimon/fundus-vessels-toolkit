@@ -1,14 +1,14 @@
 from __future__ import annotations
 
 import weakref
-from typing import Literal, Self, Sequence
+from typing import Literal, Self, Sequence, overload
 
 import numpy as np
 import pandas as pd
-from glakit.geometry import IntRect, Point, as_points
 from pydantic import BaseModel
 
 from fundus_toolkits import AVLabel
+from glakit.geometry import IntRect, as_rect
 
 from ...segment_to_graph.av_map_fixing import rasterize_tree
 from ...segment_to_graph.graph_simplification import simplify_passing_nodes
@@ -298,7 +298,15 @@ class TopoFixes:
 
         return cls(diffs=diffs, src_graph=graph, fix_tree=tree, sample=sample)
 
-    def cluster_diffs(self) -> list[list[BaseTopoFix]]:
+    @overload
+    def cluster_diffs(
+        self, only_major_av: Literal[True], minor_branch_threshold: int = 30
+    ) -> list[list[AVDiff | AVSpecified]]: ...
+    @overload
+    def cluster_diffs(
+        self, only_major_av: Literal[False] = False, minor_branch_threshold: int = 30
+    ) -> list[list[BaseTopoFix]]: ...
+    def cluster_diffs(self, only_major_av: bool = False, minor_branch_threshold: int = 30) -> list[list[BaseTopoFix]]:  # pyright: ignore[reportInconsistentOverload]
         """
         Cluster diffs based on the fixed tree topology. Diffs that concern the same branch or connected branches are grouped together.
         """  # noqa: E501
@@ -322,38 +330,60 @@ class TopoFixes:
                 clusters[parent].extend(clusters[b])
                 del clusters[b]
 
-        return [diff for diff in clusters.values()] + [[_] for _ in removed_diffs]
+        if only_major_av:
+            filtered_clusters = []
+            for diffs in clusters.values():
+                diffs = [d for d in diffs if isinstance(d, (AVDiff, AVSpecified))]
+                if (
+                    len(diffs)
+                    and sum(b.arc_length(fast=True) for b in self.src_graph.branches([d.src_branch_id for d in diffs]))
+                    > minor_branch_threshold
+                ):
+                    filtered_clusters.append(diffs)
+            return filtered_clusters
+        else:
+            return [diff for diff in clusters.values()] + [[_] for _ in removed_diffs]
 
-    def inspect(self):
+    def inspect(self, only_major_av: bool = False):
         from ipywidgets import Button, HBox, Label, Layout, SelectMultiple, VBox
-        from jppype import Mosaic
 
-        from ...utils.jppype import AV_COLORS, draw_graph, draw_tree
+        import neoscope as ns
+        from glakit.typing import DefaultKey
+
+        from ...utils.neoscope import AV_COLORS, draw_graph, draw_tree
 
         assert self.sample._av_maps is not None
-        m = Mosaic(3, background=self.sample.fundus.image)
-        m[0].add_label(self.sample._av_maps["gt"], "av_seg", colormap=AV_COLORS, opacity=0.3)
-        graph_layer = draw_graph(self.src_graph, view=m[0], edge_labels=True)
+
+        M_SRC, M_FIX = DefaultKey("src", ns.View2D), DefaultKey("fix", ns.View2D)
+        BACKGROUND = DefaultKey("fundus", ns.layers.Image)
+        AV_SEG = DefaultKey("av_seg", ns.layers.Label, default=ns.layers.Label(colors=AV_COLORS, opacity=0.3))
+        GRAPH = DefaultKey("graph", ns.layers.Graph)
+
+        m = ns.Mosaic(2, col_titles=["Source Graph", "Fixed Tree"], height=600)
+        m[M_SRC][BACKGROUND].image = self.sample.fundus.image
+        m[M_SRC][AV_SEG].map = self.sample._av_maps["gt"]
+        m[M_SRC][GRAPH] = draw_graph(self.src_graph, branch_labels=True)
+
+        m[M_FIX][BACKGROUND].image = self.sample.fundus.image
         new_av_seg = (rasterize_tree(self.sample.target_topologies[0].tree) > 0).astype(np.uint8)
         new_av_seg += (rasterize_tree(self.sample.target_topologies[1].tree) > 0) * np.uint8(2)
-        m[2].add_label(new_av_seg, "av_seg", colormap=AV_COLORS, opacity=0.3)
-        tree_layer = draw_tree(
-            self.fix_tree, view=m[2], interactive=True, branch_color="av", edge_labels=True, bspline_dir=True
+        m[M_FIX][AV_SEG].map = new_av_seg
+        m[M_FIX][GRAPH] = draw_tree(
+            self.fix_tree,
+            branch_color="av",
+            branch_labels=[
+                str(b.id) if not np.isnan(b.attr["ini_branch_id"]) else "" for b in self.fix_tree.branches()
+            ],
         )
-        tree_layer.set_options(
-            {
-                "edges_labels": [
-                    str(b.id) if not np.isnan(b.attr["ini_branch_id"]) else "" for b in self.fix_tree.branches()
-                ]
-            }
-        )
-        label = Label(value="")
+        m.sync()
+
+        label = Label(value=f"{self.sample.name}")
         view = VBox(
-            children=[label, m.draw_mosaic()],
+            children=[label, m.anywidget()],
             layout=Layout(width="100%", row_gap="10px"),
         )
 
-        diffs_cluster = self.cluster_diffs()
+        diffs_cluster = self.cluster_diffs(only_major_av=only_major_av)
         sortedDiffs = [d for cluster in diffs_cluster for d in cluster]
         cluster_to_diffID = {}
         diffID_to_cluster = {}
@@ -398,12 +428,12 @@ class TopoFixes:
             error_ids_ = [i if isinstance(i, int) else errors.index(i) for i in error_ids]
             selected_errors = [sortedDiffs[i] for i in error_ids_]
             if not selected_errors:
-                m[0].goto((0, 0), scale=0)
+                m[M_SRC].reset_view()
             else:
                 bbox = selected_errors[0].bbox()
                 for d in selected_errors[1:]:
-                    bbox |= d.bbox()
-                m[0].goto(bbox.center.xy, scale=3)
+                    bbox = bbox | d.bbox()
+                m[M_SRC].set_view(as_rect(bbox.pad(20)))
             errors_list.value = [errors[i] for i in error_ids_]
             if len(error_ids) == 0:
                 errorIDLabel.value = f"- / {len(sortedDiffs)}"
@@ -418,39 +448,19 @@ class TopoFixes:
                 highlighted_src.update(src)
                 highlighted_fix.update(fix)
 
-            src_branch_cmap = {b: AV_COLORS[AVLabel.BKG] for b in range(self.src_graph.branch_count)}
-            for b in self.src_graph.branches():
-                av = b.attr["av"]
-                if b.id in highlighted_src:
-                    match av:
-                        case AVLabel.ART:
-                            src_branch_cmap[b.id] = "#FF0000"
-                        case AVLabel.VEI:
-                            src_branch_cmap[b.id] = "#0000FF"
-                        case AVLabel.BOTH:
-                            src_branch_cmap[b.id] = "#FF00FF"
-                        case _:
-                            src_branch_cmap[b.id] = "#FFFFFF"
-                else:
-                    src_branch_cmap[b.id] = AV_COLORS[av]
-            graph_layer.edges_cmap = src_branch_cmap
+            HIGH_COLORS = {
+                AVLabel.ART: "#FF0000",
+                AVLabel.VEI: "#0000FF",
+                AVLabel.BOTH: "#FF00FF",
+                AVLabel.UNK: "#FFFFFF",
+            }
 
-            fix_branch_cmap = {b: AV_COLORS[AVLabel.BKG] for b in range(self.fix_tree.branch_count)}
-            for b in self.fix_tree.branches():
-                av = b.attr["av"]
-                if b.id in highlighted_fix:
-                    match av:
-                        case AVLabel.ART:
-                            fix_branch_cmap[b.id] = "#FF0000"
-                        case AVLabel.VEI:
-                            fix_branch_cmap[b.id] = "#0000FF"
-                        case AVLabel.BOTH:
-                            fix_branch_cmap[b.id] = "#FF00FF"
-                        case _:
-                            fix_branch_cmap[b.id] = "#FFFFFF"
-                else:
-                    fix_branch_cmap[b.id] = AV_COLORS[av]
-            tree_layer.edges_cmap = fix_branch_cmap
+            m[M_SRC][GRAPH].edges.color.push(
+                "highlight", {b.id: HIGH_COLORS[b.attr["av"]] for b in self.src_graph.branches(list(highlighted_src))}
+            )
+            m[M_FIX][GRAPH].edges.color.push(
+                "highlight", {b.id: HIGH_COLORS[b.attr["av"]] for b in self.fix_tree.branches(list(highlighted_fix))}
+            )
 
         errors_list.observe(lambda change: select_errors(change["new"]), names="value")
 
