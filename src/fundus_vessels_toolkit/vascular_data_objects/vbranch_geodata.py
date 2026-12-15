@@ -3,6 +3,7 @@ from __future__ import annotations
 import itertools
 from collections.abc import Sequence
 from typing import Any, ClassVar, Literal, NamedTuple, Self, TypeVar
+import warnings
 
 import numpy as np
 import numpy.typing as npt
@@ -455,10 +456,10 @@ class VBranchBSpline(VBranchGeoDataBase, BSpline):
     def is_invalid(self, ctx: BranchGeoDataEditContext) -> str:
         curve = ctx.curve
         if curve is None or len(curve) < 3:
-            return "B-spline of a curve-less branch must be empty." if len(self) else ""
-        if len(self) == 0:
+            warnings.warn("B-spline of a curve-less branch must be empty.", stacklevel=2)
+        elif len(self) == 0:
             return "B-spline of a branch must have at least one segment."
-        if self[0].p0 != curve[0] or self[-1].p1 != curve[-1]:
+        elif self[0].p0 != curve[0] or self[-1].p1 != curve[-1]:
             return f"B-spline endpoints ({self[0].p0}, {self[-1].p1}) do not match curve ({curve[0]}, {curve[-1]})."
         return ""
 
