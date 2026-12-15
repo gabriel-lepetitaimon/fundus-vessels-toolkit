@@ -210,7 +210,7 @@ extract_branches_geometry(std::vector<CurveYX>& branch_curves, const Tensor2DAcc
 std::tuple<BSpline, double> bspline_regression(const CurveYX& curve, const CurveTangents& tangents,
                                                double targetSqrError, const float KpercentileThreshold,
                                                std::size_t start, std::size_t end) {
-    if (curve.size() < 2) return {};
+    if (curve.size() < 3) return {};
     if (end == 0) end = curve.size();
 
     auto const& curvatures = tangents_to_curvature(tangents, true, 5, start, end);
@@ -220,7 +220,7 @@ std::tuple<BSpline, double> bspline_regression(const CurveYX& curve, const Curve
 std::tuple<BSpline, double> bspline_regression(const CurveYX& curve, const CurveTangents& tangents,
                                                const Scalars& curvatures, double targetSqrError,
                                                const float KpercentileThreshold, std::size_t start, std::size_t end) {
-    if (curve.size() < 2) return {};
+    if (curve.size() < 3) return {};
     if (end == 0) end = curve.size();
 
     auto const& [bezier, maxError, sqrErrors, u] = fit_bezier(curve, tangents, targetSqrError, start, end - 1);
@@ -236,7 +236,7 @@ std::tuple<BSpline, double> bspline_regression(const CurveYX& curve, const Curve
 std::tuple<BSpline, double> bspline_regression(const CurveYX& curve, const CurveTangents& tangents,
                                                const std::vector<std::size_t>& splitCandidate, double targetSqrError,
                                                std::size_t start, std::size_t end) {
-    if (curve.size() < 2) return {};
+    if (curve.size() < 3) return {};
     if (end == 0) end = curve.size();
 
     auto const& [bezier, maxError, sqrErrors, u] = fit_bezier(curve, tangents, targetSqrError, start, end - 1);
@@ -264,7 +264,7 @@ std::tuple<BSpline, double> bspline_regression(const CurveYX& curve, const Curve
  * @param last The last index of the segment of the curve to fit.
  *
  * @return The Bezier-Spline which approximate the segment [first, last] of the curve d with a maximum error less
- * than the given error (provided that enough split candidates are available).
+ * than the given error.
  */
 std::tuple<BSpline, double> iterative_fit_bspline(const CurveYX& d, const std::vector<Point>& tangents,
                                                   const BezierCubic& bezier, const std::vector<double>& u,
@@ -276,7 +276,33 @@ std::tuple<BSpline, double> iterative_fit_bspline(const CurveYX& d, const std::v
     for (auto const& split : splitCandidates) {
         if (split > first && split < last) validSplits.push_back(split);
     }
-    if (validSplits.size() == 0) return {BSpline({bezier}), 0.0};
+    if (validSplits.size() == 0) {
+        if ((last - first) < 3)  // If the segment is too small, we return the bezier curve as is
+            return {BSpline({bezier}), -1.0};
+        else {
+            // If no valid split is available, we split the curve at its middle and recursively fit the two parts
+            /// TODO: we could also recompute curve_inflections_points with a lower threshold
+            std::size_t split = first + (last - first) / 2;
+            double maxError = 0;
+            BSpline bspline;
+            for (auto const& [split_first, split_last] : std::array<SizePair, 2>{{{first, split}, {split, last}}}) {
+                auto const& [bezier, fitMaxError, sqrErrors, u] =
+                    fit_bezier(d, tangents, targetError, split_first, split_last);
+                if (fitMaxError > targetError) {
+                    auto const& [bspline1, iterFitMaxError] = iterative_fit_bspline(
+                        d, tangents, bezier, u, sqrErrors, {}, targetError, split_first, split_last);
+                    bspline.insert(bspline.end(), bspline1.begin(), bspline1.end());
+                    const auto e = iterFitMaxError > 0 ? iterFitMaxError : fitMaxError;
+                    if (maxError < e) maxError = e;
+                } else {
+                    bspline.push_back(bezier);
+                    if (maxError < fitMaxError) maxError = fitMaxError;
+                }
+            }
+            return {bspline, maxError};
+        }
+    }
+
     const std::size_t nSplit = validSplits.size();
     const std::size_t curveLength = last - first;
 
@@ -336,7 +362,8 @@ std::tuple<BSpline, double> iterative_fit_bspline(const CurveYX& d, const std::v
             auto const& [bspline1, iterFitMaxError] = iterative_fit_bspline(
                 d, tangents, bezier, u, sqrErrors, splitCandidates, targetError, split_first, split_last);
             bspline.insert(bspline.end(), bspline1.begin(), bspline1.end());
-            if (maxError < iterFitMaxError) maxError = iterFitMaxError;
+            const auto e = iterFitMaxError > 0 ? iterFitMaxError : fitMaxError;
+            if (maxError < e) maxError = e;
         } else {
             bspline.push_back(bezier);
             if (maxError < fitMaxError) maxError = fitMaxError;
