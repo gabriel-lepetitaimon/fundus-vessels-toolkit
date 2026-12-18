@@ -59,6 +59,7 @@ def extract_branch_geometry(
     curvature_roots_percentile_threshold: float = 0.1,
     bspline_target_error: float = 3,
     split_on_gaps: float = 2,
+    branch_labels: torch.Tensor | None = None,
 ) -> tuple[list[torch.Tensor], ...]:
     """Extract geometric properties of vascular branches from their curves coordinates and a vessel segmentation map.
 
@@ -112,6 +113,7 @@ def extract_branch_geometry(
     - its curvature as a float tensor of shape (n,);
     - the index of the roots of the curvature as an integer tensor of shape (c,);
     """  # noqa: E501
+    branch_labels = branch_labels.to(torch.uint8) if branch_labels is not None else torch.empty((0,), dtype=torch.uint8)
     options = dict(
         adaptative_tangents=adaptative_tangents,
         return_calibre=return_calibre,
@@ -128,8 +130,7 @@ def extract_branch_geometry(
     assert bspline_target_error >= 0, "bspline_target_error must be positive"
 
     branch_curves = [curve.cpu().int() for curve in branch_curves]
-
-    return tuple(extract_branches_geometry_cpp(branch_curves, segmentation, options))
+    return tuple(extract_branches_geometry_cpp(branch_curves, segmentation, options, branch_labels))
 
 
 @autocast_torch

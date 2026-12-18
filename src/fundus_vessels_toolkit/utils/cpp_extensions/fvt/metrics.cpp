@@ -90,7 +90,7 @@ std::array<torch::Tensor, 6> shortest_skeleton_path_length(torch::Tensor& skelet
     const float INF = std::numeric_limits<float>::infinity();
 
     // === Parse graph from skeleton ===
-    torch::Tensor skel = detect_skeleton_nodes(skeleton != 0);
+    torch::Tensor skel = detect_skeleton_nodes<bool>(skeleton != 0);
     const auto [edge_list, curves, node_yx] = parse_skeleton_to_graph(skel);
     auto skel_acc = skeleton.accessor<int32_t, 2>();
     for (const auto& yx : node_yx) skel_acc[yx.y][yx.x] = 0;  // remove nodes from skeleton to get clean branches

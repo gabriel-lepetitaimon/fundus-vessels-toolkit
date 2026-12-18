@@ -1,36 +1,72 @@
 #include "bezier.h"
 #include "branch.h"
+#include "ray_iterators.h"
 
-/**
- * @brief Track the not-segmented pixel on a semi-infinite line defined by a
- * start point and a direction.
- *
- * @param start The start point of the line.
- * @param direction The direction of the line.
- * @param segmentation An accessor to a 2D tensor of shape (H, W) containing the
- * binary segmentation.
- * @param max_distance The maximum distance to track.
- *
- * @return The first point of the line for which the segmentation is false. If
- * no such point is found, return IntPoint::Invalid().
- */
-IntPoint track_nearest_edge(const IntPoint& start, const Point& direction, const Tensor2DAcc<bool>& segmentation,
-                            int max_distance) {
-    if (direction.is_null()) return IntPoint::Invalid();
-    const int H = segmentation.size(0), W = segmentation.size(1);
+std::array<IntPoint, 2> track_nearest_edges(const IntPoint& start, const Point& direction, const SegMap& segmentation,
+                                            int max_iter) {
+    if (direction.is_null()) return {{IntPoint::Invalid(), IntPoint::Invalid()}};
+    const auto& size = segmentation.size();
 
-    Point current = {(float)start.y, (float)start.x};
-    IntPoint next = start;
-    IntPoint last;
-    int i = 0;
-    do {
-        last = next;
-        current += direction;
-        next = current.toInt();
-        i++;
-    } while (i < max_distance && next.is_inside(H, W) && segmentation[next.y][next.x]);
-    if (i == max_distance) return IntPoint::Invalid();
-    return last;
+    RayIterator dIter = RayIterator(start, direction),  // Direct iterator
+        rIter = dIter.oppositeRay();                    // reverse iterator
+    bool dSafe = dIter.extrapolate(max_iter).is_inside(size), rSafe = rIter.extrapolate(max_iter).is_inside(size);
+
+    IntPoint dBound = IntPoint::Invalid(), rBound = IntPoint::Invalid();
+
+    IntPoint lastP = start;
+    while ((++dIter).step() != max_iter) {
+        const IntPoint& p = dIter.point();
+        if (!dSafe && !p.is_inside(size)) break;
+        if (!segmentation[p]) {
+            dBound = lastP;
+            break;
+        }
+        lastP = p;
+    }
+
+    lastP = start;
+    while ((++rIter).step() != max_iter) {
+        const IntPoint& p = rIter.point();
+        if (!rSafe && !p.is_inside(size)) break;
+        if (!segmentation[p]) {
+            rBound = lastP;
+            break;
+        }
+        lastP = p;
+    }
+
+    return {dBound, rBound};
+}
+std::pair<int, IntPoint> track_nearest_branch(const IntPoint& start, const Point& direction, float angle,
+                                              float max_distance, const Tensor2DAcc<int>& branchMap) {
+    if (direction.is_null()) return {0, IntPoint::Invalid()};
+    const int H = branchMap.size(0), W = branchMap.size(1);
+
+    ConeIterator cIter(start, direction, angle);
+    float leftRayDelta = cIter.leftRay().delta();
+    int max_it = max_distance / sqrt(1 + leftRayDelta * leftRayDelta) + 1;
+
+    float bestDist = max_distance + 1e-3;
+    std::pair<int, IntPoint> best = {0, IntPoint::Invalid()};
+
+    while (!cIter.iter() || cIter.height() < max_it) {
+        const IntPoint& p = *cIter;
+        if (p.is_inside(H, W)) {
+            const int& branchID = branchMap[p.y][p.x];
+            if (branchID > 0) {
+                float dist = distance(start, p);
+                if (dist < bestDist) {
+                    bestDist = dist;
+                    best = {branchID, p};
+                    // Reduce the maximum number of iterations to when the central axis of
+                    // the cone will reach the current best distance.
+                    IntPoint maxCentralP = (direction * bestDist).ceil();
+                    max_it = std::max(abs(maxCentralP.x), abs(maxCentralP.y));
+                }
+            }
+        }
+    }
+    return best;
 }
 
 /**

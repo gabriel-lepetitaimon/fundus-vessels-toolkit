@@ -1,21 +1,12 @@
 from typing import Literal
 
-from glakit.color import RGB, colormap
+from fundus_toolkits import AV_COLORS, AVLabel
+from glakit.color import colormap
 from glakit.profiling import watch
 from neoscope import GraphLayer
 
-from fundus_toolkits import AVLabel
-
 from ..utils.bezier import BSpline
 from ..vascular_data_objects import VGraph, VTree
-
-AV_COLORS: dict[AVLabel, RGB] = {
-    AVLabel.BKG: RGB("grey"),
-    AVLabel.ART: RGB("coral"),
-    AVLabel.VEI: RGB("cornflowerblue"),
-    AVLabel.BOTH: RGB("darkorchid"),
-    AVLabel.UNK: RGB("green"),
-}
 
 
 def draw_graph(

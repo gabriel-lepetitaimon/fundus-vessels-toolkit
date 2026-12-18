@@ -13,8 +13,8 @@
 // Use (void) to silence unused warnings.
 #define assertm(exp, msg) assert(((void)msg, exp))
 
-template <typename T>
-T get_if_exists(const std::map<std::string, T>& map, const std::string& key, const T& default_value) {
+template <typename S>
+S get_if_exists(const std::map<std::string, S>& map, const std::string& key, const S& default_value) {
     const auto& it = map.find(key);
     if (it != map.end()) {
         return it->second;
@@ -32,40 +32,40 @@ using SizePair = std::array<std::size_t, 2>;
 using Sizes = std::vector<std::size_t>;
 using Scalars = std::vector<float>;
 
-template <typename T>
+template <typename S>
 class no_init {
-    static_assert(std::is_fundamental<T>::value, "should be a fundamental type");
+    static_assert(std::is_fundamental<S>::value, "should be a fundamental type");
 
    public:
     // constructor without initialization
     no_init() noexcept {}
     // implicit conversion T → no_init<T>
-    constexpr no_init(T value) noexcept : v_{value} {}
+    constexpr no_init(S value) noexcept : v_{value} {}
     // implicit conversion no_init<T> → T
-    constexpr operator T() const noexcept { return v_; }
+    constexpr operator S() const noexcept { return v_; }
 
    private:
-    T v_;
+    S v_;
 };
 
-template <typename T>
-using Tensor1DAcc = at::TensorAccessor<T, 1UL, at::DefaultPtrTraits, signed long>;
+template <typename S>
+using Tensor1DAcc = at::TensorAccessor<S, 1UL, at::DefaultPtrTraits, signed long>;
 
-template <typename T>
-using Tensor2DAcc = at::TensorAccessor<T, 2UL, at::DefaultPtrTraits, signed long>;
+template <typename S>
+using Tensor2DAcc = at::TensorAccessor<S, 2UL, at::DefaultPtrTraits, signed long>;
 
-template <typename T>
-using Tensor3DAcc = at::TensorAccessor<T, 3UL, at::DefaultPtrTraits, signed long>;
+template <typename S>
+using Tensor3DAcc = at::TensorAccessor<S, 3UL, at::DefaultPtrTraits, signed long>;
 
-template <typename T>
-using Tensor4DAcc = at::TensorAccessor<T, 4UL, at::DefaultPtrTraits, signed long>;
+template <typename S>
+using Tensor4DAcc = at::TensorAccessor<S, 4UL, at::DefaultPtrTraits, signed long>;
 
 /*******************************************************************************************************************
  *             === MATH ===
  *******************************************************************************************************************/
 // === MATRIX ===
-template <typename T, unsigned int D1 = 2, unsigned int D2 = D1>
-using Matrix2 = std::array<std::array<T, D2>, D1>;
+template <typename S, unsigned int D1 = 2, unsigned int D2 = D1>
+using Matrix2 = std::array<std::array<S, D2>, D1>;
 
 // === Point ===
 struct Point;
@@ -258,13 +258,13 @@ float distanceSqr(const IntPoint& p1, const IntPoint& p2);
 
 float curveLength(const CurveYX& curve, std::size_t start = 0, std::size_t end = 0);
 
-template <typename T>
-T lerp(const T& v0, const T& v1, float t) {
+template <typename S>
+S lerp(const S& v0, const S& v1, float t) {
     return v0 * (1.0f - t) + v1 * t;
 }
 
-template <typename T>
-T clip(const T& val, const T& minVal, const T& maxVal) {
+template <typename S>
+S clip(const S& val, const S& minVal, const S& maxVal) {
     return std::max(minVal, std::min(maxVal, val));
 }
 
@@ -279,22 +279,22 @@ static const std::vector<float> GAUSSIAN_HALF_STD3 = gaussianHalfKernel1D(3, 10)
 std::vector<float> movingAvg(const std::vector<float>& x, std::size_t size, const std::vector<int>& evaluateAtID = {});
 std::vector<float> movingAvg(const std::vector<float>& x, const std::vector<float>& kernel);
 
-template <typename T>
-std::vector<T> medianFilter(const std::vector<T>& x, int halfSize = 1) {
-    std::vector<T> y;
+template <typename S>
+std::vector<S> medianFilter(const std::vector<S>& x, int halfSize = 1) {
+    std::vector<S> y;
     y.reserve(x.size());
     for (auto it = x.begin(); it != x.begin() + halfSize; it++) {
-        auto sortedX = std::vector<T>(x.begin(), it + halfSize + 1);
+        auto sortedX = std::vector<S>(x.begin(), it + halfSize + 1);
         std::sort(sortedX.begin(), sortedX.end());
         y.push_back(sortedX[sortedX.size() / 2]);
     }
     for (int i = halfSize; i < (int)(x.size() - halfSize); i++) {
-        auto sortedX = std::vector<T>(x.begin() + i - halfSize, x.begin() + i + halfSize + 1);
+        auto sortedX = std::vector<S>(x.begin() + i - halfSize, x.begin() + i + halfSize + 1);
         std::sort(sortedX.begin(), sortedX.end());
         y.push_back(sortedX[halfSize]);
     }
     for (auto it = x.end() - halfSize; it != x.end(); it++) {
-        auto sortedX = std::vector<T>(it - halfSize, x.end());
+        auto sortedX = std::vector<S>(it - halfSize, x.end());
         std::sort(sortedX.begin(), sortedX.end());
         y.push_back(sortedX[sortedX.size() / 2]);
     }
@@ -321,25 +321,25 @@ std::vector<std::size_t> arange(const std::size_t& start, const std::size_t& end
 
 std::vector<int> quantize_triband(const std::vector<float>& x, float low, float high, std::size_t medianHalfSize = 3);
 
-template <typename T>
-T percentile(const std::vector<T>& x, float p) {
+template <typename S>
+S percentile(const std::vector<S>& x, float p) {
     assertm(p >= 0 && p <= 100, "Percentile must be between 0 and 100.");
-    std::vector<T> sorted_x = x;
+    std::vector<S> sorted_x = x;
     std::sort(sorted_x.begin(), sorted_x.end());
     return sorted_x[(int)round(p / 100 * (sorted_x.size() - 1))];
 }
 
-template <typename T>
-std::vector<T> diff(const std::vector<T>& x) {
-    std::vector<T> y;
+template <typename S>
+std::vector<S> diff(const std::vector<S>& x) {
+    std::vector<S> y;
     y.reserve(x.size() - 1);
     for (std::size_t i = 1; i < x.size(); i++) y.push_back(x[i] - x[i - 1]);
     return y;
 }
 
-template <typename T>
-std::vector<T> abs(const std::vector<T>& x) {
-    std::vector<T> y;
+template <typename S>
+std::vector<S> abs(const std::vector<S>& x) {
+    std::vector<S> y;
     y.reserve(x.size());
     for (const auto& xi : x) y.push_back(std::abs(xi));
     return y;
@@ -379,9 +379,9 @@ std::size_t matrix_index(const std::array<uint, N>& index, std::array<std::size_
 }
 
 // === Sort utilities ===
-template <typename T, typename Callback,
-          typename = std::enable_if_t<std::is_invocable_r_v<float, Callback, const T&, const T&>>>
-void smooth_sort(std::vector<T>& x, Callback comp, std::size_t max_iter = 20) {
+template <typename S, typename Callback,
+          typename = std::enable_if_t<std::is_invocable_r_v<float, Callback, const S&, const S&>>>
+void smooth_sort(std::vector<S>& x, Callback comp, std::size_t max_iter = 20) {
     const auto N = x.size();
     std::vector<std::vector<float>> comp_(N, std::vector<float>(N, 0));
     for (std::size_t i = 0; i < N; i++) {
@@ -395,7 +395,7 @@ void smooth_sort(std::vector<T>& x, Callback comp, std::size_t max_iter = 20) {
     std::iota(argsort_idx.begin(), argsort_idx.end(), 0);
 
     // Initial normal quick-sort
-    std::sort(argsort_idx.begin(), argsort_idx.end(), [&](const T& a, const T& b) -> bool { return comp_[a][b] < 0; });
+    std::sort(argsort_idx.begin(), argsort_idx.end(), [&](const S& a, const S& b) -> bool { return comp_[a][b] < 0; });
 
     for (int iter = 0; iter < max_iter; iter++) {
         bool changed = false;
@@ -429,42 +429,42 @@ void smooth_sort(std::vector<T>& x, Callback comp, std::size_t max_iter = 20) {
     }
 
     // Reorder x according to argsort
-    std::vector<T> x_sorted(x.begin(), x.end());
+    std::vector<S> x_sorted(x.begin(), x.end());
     for (std::size_t i = 0; i < N; i++) x[i] = x_sorted[argsort_idx[i]];
 }
 
 /*******************************************************************************************************************
  *             === TORCH ===
  *******************************************************************************************************************/
-template <typename T>
+template <typename S>
 at::ScalarType dtype() {
-    return at::typeMetaToScalarType(caffe2::TypeMeta::Make<T>());
+    return at::typeMetaToScalarType(caffe2::TypeMeta::Make<S>());
 }
 
-template <typename T>
-torch::Tensor vector_to_tensor(const std::vector<T>& vec, std::size_t first = 0, std::size_t last = 0) {
+template <typename S>
+torch::Tensor vector_to_tensor(const std::vector<S>& vec, std::size_t first = 0, std::size_t last = 0) {
     if (last == 0) last = vec.size();
-    torch::Tensor tensor = torch::empty({(long)(last - first)}, dtype<T>());
-    auto accessor = tensor.accessor<T, 1>();
+    torch::Tensor tensor = torch::empty({(long)(last - first)}, dtype<S>());
+    auto accessor = tensor.accessor<S, 1>();
     for (auto i = first; i < last; i++) accessor[i - first] = vec[i];
     return tensor;
 }
 
-template <typename T, std::size_t N>
-torch::Tensor vector_to_tensor(const std::vector<std::array<T, N>>& vec, std::size_t first = 0, std::size_t last = 0) {
+template <typename S, std::size_t N>
+torch::Tensor vector_to_tensor(const std::vector<std::array<S, N>>& vec, std::size_t first = 0, std::size_t last = 0) {
     if (last == 0) last = vec.size();
-    torch::Tensor tensor = torch::empty({(long)(last - first), (long)N}, dtype<T>());
-    auto accessor = tensor.accessor<T, 2>();
+    torch::Tensor tensor = torch::empty({(long)(last - first), (long)N}, dtype<S>());
+    auto accessor = tensor.accessor<S, 2>();
     for (auto i = first; i < last; i++) {
         for (std::size_t j = 0; j < N; j++) accessor[i - first][j] = vec[i][j];
     }
     return tensor;
 }
 
-template <typename T>
-torch::Tensor vector_to_tensor(const std::list<T>& vec) {
-    torch::Tensor tensor = torch::empty({(long)vec.size()}, dtype<T>());
-    auto accessor = tensor.accessor<T, 1>();
+template <typename S>
+torch::Tensor vector_to_tensor(const std::list<S>& vec) {
+    torch::Tensor tensor = torch::empty({(long)vec.size()}, dtype<S>());
+    auto accessor = tensor.accessor<S, 1>();
     std::size_t i = 0;
     for (const auto& v : vec) accessor[i++] = v;
     return tensor;
@@ -478,25 +478,25 @@ torch::Tensor vector_to_tensor(const IntPointPairs& vec, std::size_t first = 0, 
 
 torch::Tensor remove_rows(const torch::Tensor& tensor, std::vector<int> rows);
 
-template <typename T>
-std::vector<torch::Tensor> vectors_to_tensors(const std::vector<std::vector<T>>& vec) {
+template <typename S>
+std::vector<torch::Tensor> vectors_to_tensors(const std::vector<std::vector<S>>& vec) {
     std::vector<torch::Tensor> tensors;
     tensors.reserve(vec.size());
     for (const auto& v : vec) tensors.push_back(vector_to_tensor(v));
     return tensors;
 }
-template <typename T>
-std::vector<torch::Tensor> vectors_to_tensors(const std::vector<std::list<T>>& vec) {
+template <typename S>
+std::vector<torch::Tensor> vectors_to_tensors(const std::vector<std::list<S>>& vec) {
     std::vector<torch::Tensor> tensors;
     tensors.reserve(vec.size());
     for (const auto& v : vec) tensors.push_back(vector_to_tensor(v));
     return tensors;
 }
 
-template <typename T>
-void tensor_to_vector(const torch::Tensor& tensor, std::vector<T>& vec) {
+template <typename S>
+void tensor_to_vector(const torch::Tensor& tensor, std::vector<S>& vec) {
     TORCH_CHECK(tensor.dim() == 1, "Expected 1D tensors for conversion to vector.");
-    auto accessor = tensor.accessor<T, 1>();
+    auto accessor = tensor.accessor<S, 1>();
     vec.clear();
     vec.reserve(tensor.size(0));
     for (std::size_t i = 0; i < (std::size_t)tensor.size(0); i++) vec.push_back(accessor[i]);
@@ -508,26 +508,26 @@ void tensor_to_vector<Point>(const torch::Tensor& tensor, std::vector<Point>& ve
 template <>
 void tensor_to_vector<IntPoint>(const torch::Tensor& tensor, std::vector<IntPoint>& vec);
 
-template <typename T, std::size_t N>
-void tensor_to_vector(const torch::Tensor& tensor, std::vector<std::array<T, N>>& vec) {
+template <typename S, std::size_t N>
+void tensor_to_vector(const torch::Tensor& tensor, std::vector<std::array<S, N>>& vec) {
     TORCH_CHECK(tensor.dim() == 2, "Expected 2D tensors for conversion to vector of arrays.");
     TORCH_CHECK(tensor.size(1) == N, "Expected tensors with second dimension of size ", N);
     vec.clear();
     vec.reserve(tensor.size(0));
-    auto acc = tensor.accessor<T, 2>();
+    auto acc = tensor.accessor<S, 2>();
     for (std::size_t i = 0; i < (std::size_t)tensor.size(0); i++) {
-        std::array<T, N> v;
+        std::array<S, N> v;
         for (std::size_t j = 0; j < N; j++) v[j] = acc[i][j];
         vec.push_back(v);
     }
 }
 
-template <typename T>
-void tensors_to_vectors(const std::vector<torch::Tensor>& tensors, std::vector<std::vector<T>>& vec) {
+template <typename S>
+void tensors_to_vectors(const std::vector<torch::Tensor>& tensors, std::vector<std::vector<S>>& vec) {
     vec.clear();
     vec.reserve(tensors.size());
     for (const auto& tensor : tensors) {
-        std::vector<T> v;
+        std::vector<S> v;
         tensor_to_vector(tensor, v);
         vec.push_back(v);
     }
@@ -619,13 +619,23 @@ static const std::array<PointWithID, 8> NEIGHBORHOOD = {
  * the neighbor. The close neighbors (horizontal and vertical) are listed first.
  *
  * The neighbors are listed in the following order:
- *    0 4 1
- *    7 . 5
- *    3 6 2
+ *    4 0 5
+ *    3 . 1
+ *    7 2 6
  *
  */
 static const std::array<PointWithID, 8> CLOSE_NEIGHBORHOOD = {
-    {{-1, -1, 0}, {-1, 1, 2}, {1, 1, 4}, {1, -1, 6}, {-1, 0, 1}, {0, 1, 3}, {1, 0, 5}, {0, -1, 7}}};
+    //{{-1, -1, 0}, {-1, 1, 2}, {1, 1, 4}, {1, -1, 6}, {-1, 0, 1}, {0, 1, 3}, {1, 0, 5}, {0, -1, 7}}
+    {
+        {-1, 0, 1},
+        {0, 1, 3},
+        {1, 0, 5},
+        {0, -1, 7},
+        {-1, -1, 0},
+        {-1, 1, 2},
+        {1, 1, 4},
+        {1, -1, 6},
+    }};
 
 /**
  * @brief Array containing the possible next neighbors id given the previous
@@ -719,8 +729,8 @@ inline uint8_t roll_neighbors(uint8_t neighborhood, uint8_t n) {
  * @return unsigned short Value of the 8 neighbors of the pixel. The top-left
  * neighbor is the most significant bit.
  */
-template <typename T>
-uint8_t get_neighborhood_safe(const Tensor2DAcc<T>& z, int y, int x) {
+template <typename S>
+uint8_t get_neighborhood_safe(const Tensor2DAcc<S>& z, int y, int x) {
     uint8_t neighbors = 0;
     if (y > 0) {
         if (x > 0 && z[y - 1][x - 1] > 0) neighbors |= 0b10000000;
@@ -757,17 +767,29 @@ uint8_t get_neighborhood_safe(const Tensor2DAcc<T>& z, int y, int x) {
  * @return unsigned short Value of the 8 neighbors of the pixel. The top-left
  * neighbor is the most significant bit.
  */
-template <typename T>
-uint8_t get_neighborhood(const Tensor2DAcc<T>& z, int y, int x) {
+template <typename S>
+uint8_t get_neighborhood(const Tensor2DAcc<S>& z, int y, int x) {
     uint8_t neighbors = 0;
-    if (z[y - 1][x - 1] > 0) neighbors |= 0b10000000;
-    if (z[y - 1][x] > 0) neighbors |= 0b01000000;
-    if (z[y - 1][x + 1] > 0) neighbors |= 0b00100000;
-    if (z[y][x + 1] > 0) neighbors |= 0b00010000;
-    if (z[y + 1][x + 1] > 0) neighbors |= 0b00001000;
-    if (z[y + 1][x] > 0) neighbors |= 0b00000100;
-    if (z[y + 1][x - 1] > 0) neighbors |= 0b00000010;
-    if (z[y][x - 1] > 0) neighbors |= 0b00000001;
+    const S& p = z[y][x];
+    if (p != 0) {
+        if (z[y - 1][x - 1] & p) neighbors |= 0b10000000;
+        if (z[y - 1][x] & p) neighbors |= 0b01000000;
+        if (z[y - 1][x + 1] & p) neighbors |= 0b00100000;
+        if (z[y][x + 1] & p) neighbors |= 0b00010000;
+        if (z[y + 1][x + 1] & p) neighbors |= 0b00001000;
+        if (z[y + 1][x] & p) neighbors |= 0b00000100;
+        if (z[y + 1][x - 1] & p) neighbors |= 0b00000010;
+        if (z[y][x - 1] & p) neighbors |= 0b00000001;
+    } else {
+        if (z[y - 1][x - 1] > 0) neighbors |= 0b10000000;
+        if (z[y - 1][x] > 0) neighbors |= 0b01000000;
+        if (z[y - 1][x + 1] > 0) neighbors |= 0b00100000;
+        if (z[y][x + 1] > 0) neighbors |= 0b00010000;
+        if (z[y + 1][x + 1] > 0) neighbors |= 0b00001000;
+        if (z[y + 1][x] > 0) neighbors |= 0b00000100;
+        if (z[y + 1][x - 1] > 0) neighbors |= 0b00000010;
+        if (z[y][x - 1] > 0) neighbors |= 0b00000001;
+    }
     return neighbors;
 }
 

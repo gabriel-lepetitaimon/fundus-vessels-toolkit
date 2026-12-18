@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import weakref
+from itertools import combinations
 from typing import Literal, Self, Sequence, overload
 
 import numpy as np
@@ -13,7 +14,8 @@ from glakit.geometry import IntRect, as_rect
 from ...segment_to_graph.av_map_fixing import rasterize_tree
 from ...segment_to_graph.graph_simplification import simplify_passing_nodes
 from ...segment_to_graph.tree_topology import transfer_topology
-from ...utils.rasterization import rasterize_line
+from ...utils.cluster import reduce_clusters
+from ...utils.rasterization import line
 from ...vascular_data_objects import VGraph, VTree
 from ..topology.dataset import BranchDigraphSample
 
@@ -283,7 +285,7 @@ class TopoFixes:
                         reason = "out-of-view"
                     elif src_av != src_parent_av and src_av in [AVLabel.ART, AVLabel.VEI]:
                         reason = "av_change"
-                    elif av_map is not None and np.mean(av_map[*rasterize_line(tuple(n0), tuple(n1)).T] != 0) > 0.75:
+                    elif av_map is not None and np.mean(av_map[*line(tuple(n0), tuple(n1)).T] != 0) > 0.75:
                         reason = "crossing"
                     else:
                         reason = "segmention-fn"
@@ -300,51 +302,79 @@ class TopoFixes:
 
     @overload
     def cluster_diffs(
-        self, only_major_av: Literal[True], minor_branch_threshold: int = 30
+        self, *, only_major_av: Literal[True], minor_branch_threshold: int = 30, cluster_crossings: bool = False
     ) -> list[list[AVDiff | AVSpecified]]: ...
     @overload
     def cluster_diffs(
-        self, only_major_av: Literal[False] = False, minor_branch_threshold: int = 30
+        self,
+        *,
+        only_major_av: Literal[False] = False,
+        minor_branch_threshold: int = 30,
+        cluster_crossings: bool = False,
     ) -> list[list[BaseTopoFix]]: ...
-    def cluster_diffs(self, only_major_av: bool = False, minor_branch_threshold: int = 30) -> list[list[BaseTopoFix]]:  # pyright: ignore[reportInconsistentOverload]
+    def cluster_diffs(  # type: ignore[override]
+        self, *, only_major_av: bool = False, minor_branch_threshold: int = 30, cluster_crossings: bool = False
+    ) -> list[list[BaseTopoFix]]:
         """
         Cluster diffs based on the fixed tree topology. Diffs that concern the same branch or connected branches are grouped together.
         """  # noqa: E501
         B = self.fix_tree.branch_attr.index[self.fix_tree.branch_attr["ini_branch_id"].notna()].max()
-        clusters = {}
+        clusters_by_parent: dict[int, list[int]] = {}
         removed_diffs = list()
-        for diff in self.diffs:
+        for d, diff in enumerate(self.diffs):
             if diff.fix_branch_id is not None:
-                clusters.setdefault(diff.fix_branch_id, []).append(diff)
+                clusters_by_parent.setdefault(diff.fix_branch_id, []).append(d)
             else:
                 removed_diffs.extend([diff])
 
         reverse_depth_order = reversed(list(self.fix_tree.walk_branch_ids(traversal="dfs")))
         for b in reverse_depth_order:
-            if b not in clusters:
+            if b not in clusters_by_parent:
                 continue
-            parent = self.fix_tree.branch_tree[b]
+            parent = int(self.fix_tree.branch_tree[b])
             while parent >= B:
                 parent = self.fix_tree.branch_tree[parent]
-            if parent in clusters:
-                clusters[parent].extend(clusters[b])
-                del clusters[b]
+            if parent in clusters_by_parent:
+                clusters_by_parent[parent].extend(clusters_by_parent[b])
+                del clusters_by_parent[b]
+        clusters: list[list[int]] = list(clusters_by_parent.values())
+
+        if cluster_crossings:
+            diff_pairs: list[tuple[int, int]] = []
+            branch_diff = [diff.fix_branch_id for diff in self.diffs]
+            diff_idx = [i for i, b in enumerate(branch_diff) if b is not None]
+            branch_diff = [branch_diff[i] for i in diff_idx]
+            for d0, b0 in enumerate(branch_diff[:-1]):
+                for d1, b1 in enumerate(branch_diff[d0 + 1 :], start=d0 + 1):
+                    if b0 == b1:
+                        diff_pairs.append((diff_idx[d0], diff_idx[d1]))
+                    elif np.isin(self.fix_tree.branch_list[b0], self.fix_tree.branch_list[b1]).any():
+                        diff_pairs.append((diff_idx[d0], diff_idx[d1]))
+            for c in clusters:
+                for d0, d1 in combinations(c, 2):
+                    diff_pairs.append((d0, d1))
+            clusters = reduce_clusters(diff_pairs)
 
         if only_major_av:
             filtered_clusters = []
-            for diffs in clusters.values():
-                diffs = [d for d in diffs if isinstance(d, (AVDiff, AVSpecified))]
+            for cluster in clusters:
+                diffs = [self.diffs[d_id] for d_id in cluster]
+                diffs = [diff for diff in diffs if isinstance(diff, (AVDiff, AVSpecified))]
+                src_branch_ids = [d.src_branch_id for d in diffs if d.src_branch_id is not None]
                 if (
-                    len(diffs)
-                    and sum(b.arc_length(fast=True) for b in self.src_graph.branches([d.src_branch_id for d in diffs]))
+                    src_branch_ids
+                    and sum(
+                        max(b.node_to_node_length(), b.arc_length(fast=True))
+                        for b in self.src_graph.branches(src_branch_ids)
+                    )
                     > minor_branch_threshold
                 ):
                     filtered_clusters.append(diffs)
             return filtered_clusters
         else:
-            return [diff for diff in clusters.values()] + [[_] for _ in removed_diffs]
+            return [[self.diffs[d_id] for d_id in cluster] for cluster in clusters] + [[_] for _ in removed_diffs]
 
-    def inspect(self, only_major_av: bool = False):
+    def inspect(self, only_major_av: bool = False, cluster_crossings: bool = False):
         from ipywidgets import Button, HBox, Label, Layout, SelectMultiple, VBox
 
         import neoscope as ns
@@ -383,7 +413,7 @@ class TopoFixes:
             layout=Layout(width="100%", row_gap="10px"),
         )
 
-        diffs_cluster = self.cluster_diffs(only_major_av=only_major_av)
+        diffs_cluster = self.cluster_diffs(only_major_av=only_major_av, cluster_crossings=cluster_crossings)
         sortedDiffs = [d for cluster in diffs_cluster for d in cluster]
         cluster_to_diffID = {}
         diffID_to_cluster = {}

@@ -4,41 +4,6 @@
 #include "common.h"
 
 /**
- * @brief Track the first not-segmented pixels on two semi-infinite lines
- * defined by a start point and a direction. The first line is tracked in the
- * direction of the direction vector, while the second line is tracked in the
- * opposite direction.
- *
- * @param start The start point of the line.
- * @param direction The direction of the line.
- * @param segmentation An accessor to a 2D tensor of shape (H, W) containing the
- * binary segmentation.
- * @param max_distance The maximum distance to track.
- *
- * @return The first point of the line for which the segmentation is false. If
- * no such point is found, return IntPoint::Invalid().
- */
-std::array<IntPoint, 2> track_nearest_edges(const IntPoint& start, const Point& direction,
-                                            const Tensor2DAcc<bool>& segmentation, int max_distance = 40);
-
-/**
- * @brief Track the nearest non-zero pixel on a cone defined by a start point, a
- * direction and an angle.
- *
- * @param start The tip of the cone.
- * @param direction The direction of the cone.
- * @param angle The angle of the cone.
- * @param segmentation An accessor to a 2D tensor of shape (H, W) containing a
- * semantic segmentation.
- * @param max_distance The maximum distance to track.
- *
- * @return The first point (label and position) both inside the cone and the
- * segmentation. If no such point is found, return {0, IntPoint::Invalid()}.
- */
-std::pair<int, IntPoint> track_nearest_branch(const IntPoint& start, const Point& direction, float angle,
-                                              float max_dist, const Tensor2DAcc<int>& branchMap);
-
-/**
  * @brief Draw a line between two points on a tensor.
  *
  * @param start The start point of the line.

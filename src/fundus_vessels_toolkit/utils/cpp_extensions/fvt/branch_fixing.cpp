@@ -25,7 +25,7 @@
  * the calibre of the branches tips.
  */
 std::vector<std::array<std::tuple<Vector, float, IntPoint, IntPoint>, 2>> clean_branches_skeleton(
-    std::vector<CurveYX>& branchCurves, Tensor2DAcc<int>& branchesLabelMap, const Tensor2DAcc<bool>& segmentation,
+    std::vector<CurveYX>& branchCurves, Tensor2DAcc<int>& branchesLabelMap, const SegMap& segMap,
     const GraphAdjList& adjacency, int maxRemovedLength, int maxRemovedLengthEnd, bool adaptativeTangent) {
     std::vector<IntPair> branches_tips(branchCurves.size(), {0, 0});
     std::vector<std::array<std::tuple<Vector, float, IntPoint, IntPoint>, 2>> out(branchCurves.size());
@@ -42,7 +42,7 @@ std::vector<std::array<std::tuple<Vector, float, IntPoint, IntPoint>, 2>> clean_
             const auto& edge = *node_adjacency.begin();
             const bool startSide = nodeID == edge.start;
             auto const& [tipIdx, tangent, calibre, boundL, boundR] = clean_branch_skeleton_tip(
-                branchCurves, edge.id, startSide, segmentation, maxRemovedLengthEnd, adaptativeTangent);
+                branchCurves, edge.id, startSide, segMap, maxRemovedLengthEnd, adaptativeTangent);
 
             // ... and store the tip indices, in order to clean them later.
             branches_tips[edge.id][startSide ? 0 : 1] = tipIdx;
@@ -50,7 +50,7 @@ std::vector<std::array<std::tuple<Vector, float, IntPoint, IntPoint>, 2>> clean_
         } else {
             //  ... **all** its incident branches...
             auto const& tips_around_node = clean_branch_skeleton_around_node(
-                branchCurves, nodeID, node_adjacency, segmentation, maxRemovedLength, adaptativeTangent);
+                branchCurves, nodeID, node_adjacency, segMap, maxRemovedLength, adaptativeTangent);
 
             // ... and store the tips indices, in order to clean them later.
             int i = 0;
@@ -104,7 +104,6 @@ bool is_valid_boundaries(const IntPoint& p, const std::array<IntPoint, 2>& bound
 
     return true;
 }
-
 /**
  * @brief Clean the skeleton of a branch around a node.
  *
@@ -121,7 +120,7 @@ bool is_valid_boundaries(const IntPoint& p, const std::array<IntPoint, 2>& bound
  * @param branchCurves A list of branches defined by a vector of points.
  * @param nodeID The id of the node around which the branches should be cleaned.
  * @param node_adjacency A set of edges representing the adjacency of the node.
- * @param segmentation An accessor to a 2D tensor of shape (H, W) containing the
+ * @param segMap An accessor to a 2D tensor of shape (H, W) containing the
  * binary segmentation.
  * @param maxRemovedLength The maximum number of pixels to remove from the
  * branch.
@@ -137,8 +136,8 @@ bool is_valid_boundaries(const IntPoint& p, const std::array<IntPoint, 2>& bound
  *
  */
 std::vector<std::tuple<int, Vector, float, IntPoint, IntPoint>> clean_branch_skeleton_around_node(
-    const std::vector<CurveYX>& branchCurves, int nodeID, const std::set<Edge>& node_adjacency,
-    const Tensor2DAcc<bool>& segmentation, int maxRemovedLength, bool adaptativeTangent = false) {
+    const std::vector<CurveYX>& branchCurves, int nodeID, const std::set<Edge>& node_adjacency, const SegMap& segMap,
+    int maxRemovedLength, bool adaptativeTangent = false) {
     // === Preparation ==
     // Read branches id and side
     std::vector<std::tuple<int, bool>> branchesInfos;
@@ -214,12 +213,13 @@ std::vector<std::tuple<int, Vector, float, IntPoint, IntPoint>> clean_branch_ske
             return true;
         };
 
+        const auto& branchSegMap = segMap.for_branch(branchID);
         Point tangent = fast_curve_tangent(curveYX, start, TANGENT_HALF_GAUSS, forward, !forward, 0, curveSize);
-        auto boundaries = fast_branch_boundaries(curveYX, start, segmentation, tangent);
+        auto boundaries = fast_branch_boundaries(curveYX, start, branchSegMap, tangent);
         float calibre = fast_branch_calibre(boundaries[0], boundaries[1], tangent);
         if (adaptativeTangent) {
             tangent = adaptative_curve_tangent(curveYX, start, calibre, forward, !forward, 0, curveSize);
-            boundaries = fast_branch_boundaries(curveYX, start, segmentation, tangent);
+            boundaries = fast_branch_boundaries(curveYX, start, branchSegMap, tangent);
             calibre = fast_branch_calibre(boundaries[0], boundaries[1], tangent);
         }
 
@@ -227,11 +227,11 @@ std::vector<std::tuple<int, Vector, float, IntPoint, IntPoint>> clean_branch_ske
         int nextI = start + inc;
 
         Point nextTangent = fast_curve_tangent(curveYX, nextI, TANGENT_HALF_GAUSS, forward, !forward, 0, curveSize);
-        std::array<IntPoint, 2> nextBoundaries = fast_branch_boundaries(curveYX, nextI, segmentation, nextTangent);
+        std::array<IntPoint, 2> nextBoundaries = fast_branch_boundaries(curveYX, nextI, branchSegMap, nextTangent);
         float nextCalibre = fast_branch_calibre(nextBoundaries[0], nextBoundaries[1], nextTangent);
         if (adaptativeTangent && nextCalibre == nextCalibre) {
             nextTangent = adaptative_curve_tangent(curveYX, nextI, nextCalibre, forward, !forward, 0, curveSize);
-            nextBoundaries = fast_branch_boundaries(curveYX, nextI, segmentation, nextTangent);
+            nextBoundaries = fast_branch_boundaries(curveYX, nextI, branchSegMap, nextTangent);
             nextCalibre = fast_branch_calibre(nextBoundaries[0], nextBoundaries[1], nextTangent);
         }
 
@@ -243,11 +243,11 @@ std::vector<std::tuple<int, Vector, float, IntPoint, IntPoint>> clean_branch_ske
         while (nextI != endI) {
             const int nextI2 = nextI + inc;
             nextTangent2 = fast_curve_tangent(curveYX, nextI2, TANGENT_HALF_GAUSS, forward, !forward, 0, curveSize);
-            nextBoundaries2 = fast_branch_boundaries(curveYX, nextI2, segmentation, nextTangent2);
+            nextBoundaries2 = fast_branch_boundaries(curveYX, nextI2, branchSegMap, nextTangent2);
             nextCalibre2 = fast_branch_calibre(nextBoundaries2[0], nextBoundaries2[1], nextTangent2);
             if (adaptativeTangent && nextCalibre2 == nextCalibre2) {
                 nextTangent2 = adaptative_curve_tangent(curveYX, nextI2, nextCalibre2, forward, !forward, 0, curveSize);
-                nextBoundaries2 = fast_branch_boundaries(curveYX, nextI2, segmentation, nextTangent2);
+                nextBoundaries2 = fast_branch_boundaries(curveYX, nextI2, branchSegMap, nextTangent2);
                 nextCalibre2 = fast_branch_calibre(nextBoundaries2[0], nextBoundaries2[1], nextTangent2);
             }
 
@@ -306,9 +306,9 @@ std::vector<std::tuple<int, Vector, float, IntPoint, IntPoint>> clean_branch_ske
  */
 std::tuple<int, Vector, float, IntPoint, IntPoint> clean_branch_skeleton_tip(const std::vector<CurveYX>& branchCurves,
                                                                              int branchID, bool startTip,
-                                                                             const Tensor2DAcc<bool>& segmentation,
-                                                                             int maxRemovedLength,
+                                                                             const SegMap& segMap, int maxRemovedLength,
                                                                              bool adaptativeTangent = false) {
+    const SegMap& branchSegMap = segMap.for_branch(branchID);
     const CurveYX& curveYX = branchCurves[branchID];
     int start = startTip ? 0 : curveYX.size() - 1;
     const int end = startTip ? std::min(maxRemovedLength, (int)curveYX.size() - 2)
@@ -322,7 +322,7 @@ std::tuple<int, Vector, float, IntPoint, IntPoint> clean_branch_skeleton_tip(con
 
     if (end != (startTip ? (int)curveYX.size() - 2 : 1)) {
         const Point endTangent = fast_curve_tangent(curveYX, end, TANGENT_HALF_GAUSS);
-        float refCalibre = fast_branch_calibre(curveYX, end, segmentation, endTangent);
+        float refCalibre = fast_branch_calibre(curveYX, end, branchSegMap, endTangent);
         if (refCalibre == refCalibre) start += std::min((int)std::floor(refCalibre / 2), std::abs(start - end)) * inc;
     }
 
@@ -351,11 +351,11 @@ std::tuple<int, Vector, float, IntPoint, IntPoint> clean_branch_skeleton_tip(con
     };
 
     Point tangent = fast_curve_tangent(curveYX, start, TANGENT_HALF_GAUSS, startTip, !startTip, curveStart, curveEnd);
-    auto boundaries = fast_branch_boundaries(curveYX, start, segmentation, tangent);
+    auto boundaries = fast_branch_boundaries(curveYX, start, branchSegMap, tangent);
     float calibre = fast_branch_calibre(boundaries[0], boundaries[1], tangent);
     if (adaptativeTangent) {
         tangent = adaptative_curve_tangent(curveYX, start, calibre, startTip, !startTip, curveStart, curveEnd);
-        boundaries = fast_branch_boundaries(curveYX, start, segmentation, tangent);
+        boundaries = fast_branch_boundaries(curveYX, start, branchSegMap, tangent);
         calibre = fast_branch_calibre(boundaries[0], boundaries[1], tangent);
     }
 
@@ -366,12 +366,12 @@ std::tuple<int, Vector, float, IntPoint, IntPoint> clean_branch_skeleton_tip(con
     for (int i = start; i != end; i += inc) {
         const int nextI = i + inc;
         nextTangent = fast_curve_tangent(curveYX, nextI, TANGENT_HALF_GAUSS, startTip, !startTip, curveStart, curveEnd);
-        nextBoundaries = fast_branch_boundaries(curveYX, nextI, segmentation, nextTangent);
+        nextBoundaries = fast_branch_boundaries(curveYX, nextI, branchSegMap, nextTangent);
         nextCalibre = fast_branch_calibre(nextBoundaries[0], nextBoundaries[1], nextTangent);
         if (adaptativeTangent) {
             nextTangent =
                 adaptative_curve_tangent(curveYX, nextI, nextCalibre, startTip, !startTip, curveStart, curveEnd);
-            nextBoundaries = fast_branch_boundaries(curveYX, nextI, segmentation, nextTangent);
+            nextBoundaries = fast_branch_boundaries(curveYX, nextI, branchSegMap, nextTangent);
             nextCalibre = fast_branch_calibre(nextBoundaries[0], nextBoundaries[1], nextTangent);
         }
 
@@ -436,9 +436,8 @@ void remove_small_spurs(float min_length, EdgeList& edgeList, std::vector<CurveY
  *
  * @return A list of edges representing the terminal edges of the graph.
  */
-std::vector<Edge> find_spurs(const std::vector<CurveYX>& branchCurves, const EdgeList& edgeList,
-                             const Tensor2DAcc<bool>& segmentation, float min_length, const float calibre_factor,
-                             const float max_length) {
+std::vector<Edge> find_spurs(const std::vector<CurveYX>& branchCurves, const EdgeList& edgeList, const SegMap& segMap,
+                             float min_length, const float calibre_factor, const float max_length) {
     min_length = std::max(min_length, 1.0f);
 
     // Search for the terminal edges
@@ -460,8 +459,8 @@ std::vector<Edge> find_spurs(const std::vector<CurveYX>& branchCurves, const Edg
         } else if (calibre_factor > 0 && curveSize < max_length) {
             // If the calibres are provided, compute the maximum spur length based on
             // the calibres
-            float maxCalibre = std::max(largest_node_calibre(edge.start, adjacency, branchCurves, segmentation),
-                                        largest_node_calibre(edge.end, adjacency, branchCurves, segmentation));
+            float maxCalibre = std::max(largest_node_calibre(edge.start, adjacency, branchCurves, segMap),
+                                        largest_node_calibre(edge.end, adjacency, branchCurves, segMap));
 
             if (curveSize <= maxCalibre * calibre_factor) branchToRemove.push_back(edge);
         }
@@ -471,7 +470,7 @@ std::vector<Edge> find_spurs(const std::vector<CurveYX>& branchCurves, const Edg
 }
 
 float largest_node_calibre(const int nodeId, const GraphAdjList& adjacency, const std::vector<CurveYX>& branchesCurves,
-                           const Tensor2DAcc<bool>& segmentation) {
+                           const SegMap& segMap) {
     float maxCalibre = -1;
     for (auto const& nearEdge : adjacency[nodeId]) {
         auto const& curve = branchesCurves[nearEdge.id];
@@ -479,7 +478,7 @@ float largest_node_calibre(const int nodeId, const GraphAdjList& adjacency, cons
 
         int evaluateAtI = nodeId == nearEdge.start ? 0 : (int)curve.size() - 1;
         auto const& tangent = fast_curve_tangent(curve, evaluateAtI);
-        const float calibre = fast_branch_calibre(curve, evaluateAtI, segmentation, tangent);
+        const float calibre = fast_branch_calibre(curve, evaluateAtI, segMap.for_branch(nearEdge.id), tangent);
         if (is_valid_calibre(calibre)) maxCalibre = std::max(maxCalibre, calibre);
     }
     return maxCalibre;

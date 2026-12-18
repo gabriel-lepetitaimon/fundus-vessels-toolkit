@@ -1,3 +1,5 @@
+#include <optional>
+
 #include "skeleton.h"
 
 /********************************************************************************************
@@ -106,19 +108,24 @@ SkeletonRank detect_skeleton_rank_debug(const bool pixelValue, const uint8_t nei
     return SkeletonRank::BRANCH_RANK;
 }
 
+template <typename S>
 void fix_hollow_crosses(Tensor2DAcc<int>& parsedSkel, const std::vector<IntPoint>& hollow_crosses,
-                        std::vector<IntPoint>& endpoints, bool remove_single_endpoints) {
+                        std::vector<IntPoint>& endpoints, bool remove_single_endpoints, torch::Tensor& skeletonNoPad) {
     for (const IntPoint& p : hollow_crosses) {
         for (const PointWithID& n : NEIGHBORHOOD) {  // Decrement neighbors
             if (parsedSkel[p.y + n.y][p.x + n.x] > 0) parsedSkel[p.y + n.y][p.x + n.x]--;
         }
     }
 
+    auto skelNoPad = skeletonNoPad.accessor<S, 2>();
     for (const IntPoint& p : hollow_crosses) {
         // Remove single endpoints around hollow crosses
+        S pLabel = skelNoPad[p.y - 1][p.x - 1];
         for (const PointWithID& n : NEIGHBORHOOD) {
-            if (parsedSkel[p.y + n.y][p.x + n.x] == SkeletonRank::ENDPOINT_RANK)
+            if (parsedSkel[p.y + n.y][p.x + n.x] == SkeletonRank::ENDPOINT_RANK) {
                 parsedSkel[p.y + n.y][p.x + n.x] = SkeletonRank::NONE;
+                skelNoPad[p.y + n.y - 1][p.x + n.x - 1] = 0;
+            }
         }
         // Check if removing the central pixel of the hollow cross disconnect incoming branches ...
         const uint8_t neighbors = get_neighborhood(parsedSkel, p.y, p.x);
@@ -135,9 +142,11 @@ void fix_hollow_crosses(Tensor2DAcc<int>& parsedSkel, const std::vector<IntPoint
         }
         if (!usefullCross) {  // ... if not remove it
             parsedSkel[p.y][p.x] = SkeletonRank::NONE;
+            skelNoPad[p.y - 1][p.x - 1] = 0;
         } else {  // ... otherwise compute its rank
             SkeletonRank rank = detect_skeleton_rank(true, neighbors);
             parsedSkel[p.y][p.x] = rank;
+            if (rank > 0) skelNoPad[p.y - 1][p.x - 1] = pLabel;
             if (remove_single_endpoints && rank == SkeletonRank::ENDPOINT_RANK) endpoints.push_back(p);
         }
 
@@ -148,11 +157,18 @@ void fix_hollow_crosses(Tensor2DAcc<int>& parsedSkel, const std::vector<IntPoint
                 const uint8_t n_neighbors = get_neighborhood(parsedSkel, n_p.y, n_p.x);
                 SkeletonRank rank = detect_skeleton_rank(true, n_neighbors);
                 parsedSkel[n_p.y][n_p.x] = rank;
+                if (rank > 0) skelNoPad[n_p.y - 1][n_p.x - 1] = pLabel;
                 if (remove_single_endpoints && rank == SkeletonRank::ENDPOINT_RANK) endpoints.push_back(n_p);
             }
         }
     }
 }
+template void fix_hollow_crosses<bool>(Tensor2DAcc<int>& parsedSkel, const std::vector<IntPoint>& hollow_crosses,
+                                       std::vector<IntPoint>& endpoints, bool remove_single_endpoints,
+                                       torch::Tensor& skeletonNoPad);
+template void fix_hollow_crosses<uint8_t>(Tensor2DAcc<int>& parsedSkel, const std::vector<IntPoint>& hollow_crosses,
+                                          std::vector<IntPoint>& endpoints, bool remove_single_endpoints,
+                                          torch::Tensor& skeletonNoPad);
 
 /**
  * @brief Fix the skeleton of a binary image.
@@ -165,10 +181,12 @@ void fix_hollow_crosses(Tensor2DAcc<int>& parsedSkel, const std::vector<IntPoint
  * are set to 2 or 3 and the rest of the skeleton is set to 2.
  *
  */
-torch::Tensor detect_skeleton_nodes(torch::Tensor skeleton, bool fix_hollow, bool remove_single_endpoints,
+template <typename S>
+torch::Tensor detect_skeleton_nodes(torch::Tensor skeletonTensor, bool fix_hollow, bool remove_single_endpoints,
                                     bool return_skeleton_rank) {
-    skeleton = torch::constant_pad_nd(skeleton, {1, 1, 1, 1}, 0);
-    auto skeleton_accessor = skeleton.accessor<bool, 2>();
+    auto skelNoPad = skeletonTensor.accessor<S, 2>();
+    auto skeleton = torch::constant_pad_nd(skeletonTensor, {1, 1, 1, 1}, 0);
+    auto skel = skeleton.accessor<S, 2>();
     int H = skeleton.size(0), W = skeleton.size(1);
 
     torch::Tensor parsed_skeleton = torch::zeros_like(skeleton, torch::kInt);
@@ -180,19 +198,43 @@ torch::Tensor detect_skeleton_nodes(torch::Tensor skeleton, bool fix_hollow, boo
 #pragma omp parallel for collapse(2) reduction(merge : endpoints, hollow_crosses)
     for (int y = 1; y < H - 1; y++) {
         for (int x = 1; x < W - 1; x++) {
-            const uint8_t neighbors = get_neighborhood(skeleton_accessor, y, x);
-            const SkeletonRank point = detect_skeleton_rank((bool)skeleton_accessor[y][x], neighbors);
+            if (!fix_hollow && skel[y][x] == 0) continue;  // Skip background pixels if not fixing hollow crosses
+            const uint8_t neighbors = get_neighborhood(skel, y, x);
+            const SkeletonRank point = detect_skeleton_rank((bool)skel[y][x], neighbors);
+            if (point == SkeletonRank::NONE) continue;
             if (point == SkeletonRank::HOLLOW_CROSS) {
-                if (fix_hollow) hollow_crosses.push_back({y, x});
-            } else if (remove_single_endpoints && point == SkeletonRank::ENDPOINT_RANK) {
-                endpoints.push_back({y, x});
+                if (fix_hollow) {
+                    const auto top = skel[y - 1][x];
+                    if (top == skel[y][x - 1] && top == skel[y][x + 1] && top == skel[y + 1][x]) {
+                        hollow_crosses.push_back({y, x});
+                        skelNoPad[y - 1][x - 1] = top;
+                    } else
+                        continue;  // Not a hollow cross, just a cross with a missing pixel
+                }
+            } else if (point == SkeletonRank::ENDPOINT_RANK) {
+                if (remove_single_endpoints) endpoints.push_back({y, x});
+            } else if (point == SkeletonRank::BRANCH_RANK) {
+                const auto p = skel[y][x];
+                if (((neighbors & 0b10000000) && skel[y - 1][x - 1] != p) ||
+                    ((neighbors & 0b01000000) && skel[y - 1][x] != p) ||
+                    ((neighbors & 0b00100000) && skel[y - 1][x + 1] != p) ||
+                    ((neighbors & 0b00010000) && skel[y][x + 1] != p) ||
+                    ((neighbors & 0b00001000) && skel[y + 1][x + 1] != p) ||
+                    ((neighbors & 0b00000100) && skel[y + 1][x] != p) ||
+                    ((neighbors & 0b00000010) && skel[y + 1][x - 1] != p) ||
+                    ((neighbors & 0b00000001) && skel[y][x - 1] != p)) {
+                    parsed_accessor[y][x] = SkeletonRank::ENDPOINT_RANK;
+                    continue;
+                }
             }
+
             parsed_accessor[y][x] = point;
         }
     }
 
     // Fix Hollow Cross
-    if (fix_hollow) fix_hollow_crosses(parsed_accessor, hollow_crosses, endpoints, remove_single_endpoints);
+    if (fix_hollow)
+        fix_hollow_crosses<S>(parsed_accessor, hollow_crosses, endpoints, remove_single_endpoints, skeletonTensor);
 
 // Remove single endpoints
 #pragma omp parallel for
@@ -209,7 +251,10 @@ torch::Tensor detect_skeleton_nodes(torch::Tensor skeleton, bool fix_hollow, boo
                 break;
             }
         }
-        if (singleEndpoint) parsed_accessor[p.y][p.x] = SkeletonRank::NONE;
+        if (singleEndpoint) {
+            parsed_accessor[p.y][p.x] = SkeletonRank::NONE;
+            skelNoPad[p.y - 1][p.x - 1] = 0;
+        }
     }
 
     if (!return_skeleton_rank) {
@@ -225,6 +270,8 @@ torch::Tensor detect_skeleton_nodes(torch::Tensor skeleton, bool fix_hollow, boo
 
     return parsed_skeleton.index({torch::indexing::Slice(1, -1), torch::indexing::Slice(1, -1)});
 }
+template torch::Tensor detect_skeleton_nodes<bool>(torch::Tensor, bool, bool, bool);
+template torch::Tensor detect_skeleton_nodes<uint8_t>(torch::Tensor, bool, bool, bool);
 
 torch::Tensor detect_skeleton_nodes_debug(torch::Tensor skeleton) {
     skeleton = torch::constant_pad_nd(skeleton, {1, 1, 1, 1}, 0);
@@ -264,43 +311,31 @@ inline bool is_node(int pixelRole) { return pixelRole >= PixelRole::NODE; }
  *     - The coordinates of neighbor nodes.
  *     - The coordinates of neighbor branches.
  */
-std::pair<std::vector<IntPoint>, std::vector<PointWithID>> get_node_neighbors(Tensor2DAcc<int> skeleton,
-                                                                              IntPoint current, IntPoint shape) {
+std::pair<std::vector<IntPoint>, std::vector<PointWithID>> get_node_neighbors(
+    Tensor2DAcc<int> skeleton, IntPoint current, IntPoint shape, const Tensor2DAcc<uint8_t>* labelMap = nullptr) {
     std::vector<IntPoint> nodes;
     std::vector<PointWithID> branches;
-    std::array<bool, 8> is_node = {false, false, false, false, false, false, false, false};
+    std::array<bool, 8> _is_node = {false, false, false, false, false, false, false, false};
 
-    for (auto it = CLOSE_NEIGHBORHOOD.begin(), end = CLOSE_NEIGHBORHOOD.begin() + 4; it != end; ++it) {
+    const uint8_t pLabel = labelMap ? (*labelMap)[current.y][current.x] : 0b11111111;
+
+    for (auto it = CLOSE_NEIGHBORHOOD.begin(); it != CLOSE_NEIGHBORHOOD.end(); ++it) {
         const IntPoint n = *it + current;
         int n_id = it->id;
 
         if (!n.is_inside(shape)) continue;
-
         int pixelRole = skeleton[n.y][n.x];
-        if (pixelRole == PixelRole::BACKGROUND)
-            continue;
-        else if (pixelRole == PixelRole::BRANCH) {
-            branches.push_back({n.y, n.x, n_id});
-        } else {
+        if (pixelRole == PixelRole::BACKGROUND) continue;
+        if (labelMap && !(pLabel & (*labelMap)[n.y][n.x])) continue;
+
+        if (is_node(pixelRole)) {
             nodes.push_back({n.y, n.x});
-            is_node[n_id] = true;
+            _is_node[n_id] = true;
+        } else if (!_is_node[prev_neighbor_id(n_id)] && !_is_node[next_neighbor_id(n_id)]) {
+            branches.push_back({n.y, n.x, n_id});
         }
     }
 
-    for (auto it = CLOSE_NEIGHBORHOOD.begin() + 4, end = CLOSE_NEIGHBORHOOD.end(); it != end; ++it) {
-        const IntPoint n = *it + current;
-        int n_id = it->id;
-
-        if (!n.is_inside(shape) || is_node[prev_neighbor_id(n_id)] || is_node[next_neighbor_id(n_id)]) continue;
-
-        int pixelRole = skeleton[n.y][n.x];
-        if (pixelRole == PixelRole::BACKGROUND)
-            continue;
-        else if (pixelRole == PixelRole::BRANCH) {
-            branches.push_back({n.y, n.x, n_id});
-        } else
-            nodes.push_back({n.y, n.x});
-    }
     return {nodes, branches};
 }
 
@@ -317,11 +352,15 @@ std::pair<std::vector<IntPoint>, std::vector<PointWithID>> get_node_neighbors(Te
  *     - The coordinates of neighbor nodes.
  *     - The coordinates of neighbor branches.
  */
-std::pair<PointWithID, int> track_branch_neighbors(Tensor2DAcc<int> skeleton, PointWithID current, IntPoint shape) {
-    PointWithID nextBranchPoint = {0, 0, -1};
+std::pair<PointWithID, int> track_branch_neighbors(Tensor2DAcc<int> skeleton, PointWithID current, IntPoint shape,
+                                                   const Tensor2DAcc<uint8_t>* labelMap = nullptr) {
+    PointWithID nextBranchPoint = {current.y, current.x, -1};
+    const uint8_t pLabel = labelMap ? (*labelMap)[current.y][current.x] : 0;
+
     for (const int& n_id : TRACK_NEXT_NEIGHBORS[current.id]) {
         const IntPoint n = NEIGHBORHOOD[n_id] + current;
         if (!n.is_inside(shape)) continue;
+        if (labelMap && pLabel != (*labelMap)[n.y][n.x]) continue;
 
         int pixelRole = skeleton[n.y][n.x];
         if (is_node(pixelRole)) {
@@ -330,11 +369,10 @@ std::pair<PointWithID, int> track_branch_neighbors(Tensor2DAcc<int> skeleton, Po
             nextBranchPoint = {n.y, n.x, n_id};
         }
     }
-    if (nextBranchPoint.id == -1) {
+    if (nextBranchPoint.id == -1)
         return {nextBranchPoint, PixelRole::BACKGROUND};
-    } else {
+    else
         return {nextBranchPoint, PixelRole::BRANCH};
-    }
 }
 
 /**
@@ -350,11 +388,24 @@ std::pair<PointWithID, int> track_branch_neighbors(Tensor2DAcc<int> skeleton, Po
  *     - The edge list. Each edge is composed of the id of the two nodes and the
  * id of the branch connecting them.
  */
-std::tuple<EdgeList, std::vector<CurveYX>, std::vector<IntPoint>> parse_skeleton_to_graph(torch::Tensor& skeletonMap) {
+std::tuple<EdgeList, std::vector<CurveYX>, std::vector<IntPoint>> parse_skeleton_to_graph(
+    torch::Tensor& skeletonMap, const torch::Tensor& labelMap) {
+    // Check if AV labels are provided
+    const bool has_label = labelMap.numel() > 0;
+    if (has_label) {
+        TORCH_CHECK_VALUE(labelMap.dim() == 2 && labelMap.sizes() == skeletonMap.sizes(),
+                          "skeletonLabelMap must have the same 2D shape as skeletonMap.");
+        TORCH_CHECK_VALUE(labelMap.scalar_type() == torch::kUInt8, "skeletonLabelMap must be a uint8 tensor.");
+    }
     // The skeletonMap will be modified with the labelled skeleton.
     auto const& skeleton = skeletonMap.clone();
     auto skel_acc = skeleton.accessor<int, 2>();
-    auto label_acc = skeletonMap.accessor<int, 2>();
+    auto branch_id_acc = skeletonMap.accessor<int, 2>();
+
+    // Initialize the optional accessor for the skeletonLabelMap if it exists
+    auto label_acc_opt =
+        has_label ? std::optional<Tensor2DAcc<uint8_t>>(labelMap.accessor<uint8_t, 2>()) : std::nullopt;
+    const Tensor2DAcc<uint8_t>* label_acc = label_acc_opt ? &(*label_acc_opt) : nullptr;
 
     IntPoint shape = {(int)skeletonMap.size(0), (int)skeletonMap.size(1)};
     std::vector<CurveYX> branches_curves;
@@ -369,7 +420,7 @@ std::tuple<EdgeList, std::vector<CurveYX>, std::vector<IntPoint>> parse_skeleton
             // Erase skeleton from the skeletonMap for later annotations
             if (pixelRole == PixelRole::BACKGROUND) continue;
             if (pixelRole == PixelRole::BRANCH) {
-                label_acc[y][x] = 0;
+                branch_id_acc[y][x] = 0;
                 continue;
             }
 
@@ -381,7 +432,7 @@ std::tuple<EdgeList, std::vector<CurveYX>, std::vector<IntPoint>> parse_skeleton
             }
             // Junctions
             nodes.push_back({y, x, node_id});
-            label_acc[y][x] = -node_id - 1;
+            branch_id_acc[y][x] = -node_id - 1;
         }
     }
 
@@ -396,11 +447,11 @@ std::tuple<EdgeList, std::vector<CurveYX>, std::vector<IntPoint>> parse_skeleton
         nodes_coordinates[node.id] = node;
 
         // -- Find next nodes and branches --
-        auto const& [next_nodes, next_branches] = get_node_neighbors(skel_acc, {node.y, node.x}, shape);
+        auto const& [next_nodes, next_branches] = get_node_neighbors(skel_acc, {node.y, node.x}, shape, label_acc);
 
         // Remember connection with nodes next to the current node
         for (const IntPoint& n : next_nodes) {
-            int neighbor_node_id = -label_acc[n.y][n.x] - 1;
+            int neighbor_node_id = -branch_id_acc[n.y][n.x] - 1;
             if (node.id < neighbor_node_id) {
                 edge_list.push_back({node.id, neighbor_node_id, (int)edge_list.size()});
                 branches_curves.push_back({{node.y, node.x}, {n.y, n.x}});
@@ -409,7 +460,7 @@ std::tuple<EdgeList, std::vector<CurveYX>, std::vector<IntPoint>> parse_skeleton
 
         // Track branches not yet labelled
         for (const PointWithID& n : next_branches) {
-            if (label_acc[n.y][n.x] == 0) {
+            if (branch_id_acc[n.y][n.x] == 0) {
                 const int branch_id = edge_list.size();
                 CurveYX branch_pixels;
                 branch_pixels.reserve(64);
@@ -418,18 +469,18 @@ std::tuple<EdgeList, std::vector<CurveYX>, std::vector<IntPoint>> parse_skeleton
                 PointWithID tracker = n;
                 int tracker_role = PixelRole::BRANCH;
 
-                while (label_acc[tracker.y][tracker.x] == 0) {
+                while (branch_id_acc[tracker.y][tracker.x] == 0) {
                     // Label the branch
-                    label_acc[tracker.y][tracker.x] = branch_id + 1;
+                    branch_id_acc[tracker.y][tracker.x] = branch_id + 1;
                     branch_pixels.push_back(tracker);
 
                     // Track next nodes and branches
-                    std::tie(tracker, tracker_role) = track_branch_neighbors(skel_acc, tracker, shape);
+                    std::tie(tracker, tracker_role) = track_branch_neighbors(skel_acc, tracker, shape, label_acc);
 
                     if (tracker_role != PixelRole::BRANCH) break;  // If node is found stop the tracking
                 }
                 // Save the branch curve
-                branch_pixels.push_back({tracker.y, tracker.x});
+                if (tracker_role != PixelRole::BACKGROUND) branch_pixels.push_back({tracker.y, tracker.x});
 
                 int other_node_id;
                 if (!is_node(tracker_role)) {
@@ -439,9 +490,9 @@ std::tuple<EdgeList, std::vector<CurveYX>, std::vector<IntPoint>> parse_skeleton
                     nodes.push_back({tracker.y, tracker.x, other_node_id});
                     nodes_coordinates.push_back({tracker.y, tracker.x});
                     skel_acc[tracker.y][tracker.x] = PixelRole::NODE;
-                    label_acc[tracker.y][tracker.x] = -other_node_id - 1;
+                    branch_id_acc[tracker.y][tracker.x] = -other_node_id - 1;
                 } else
-                    other_node_id = -label_acc[tracker.y][tracker.x] - 1;
+                    other_node_id = -branch_id_acc[tracker.y][tracker.x] - 1;
 
                 // Save connectivity
                 edge_list.push_back({node.id, other_node_id, branch_id});

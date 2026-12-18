@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING, Any, Literal, Self, Sequence, overload
 
 import numpy as np
 import numpy.typing as npt
-from glakit.color import RGB
-from glakit.geometry import IntRect
 
 from fundus_toolkits import AVLabel, FundusData
+from glakit.color import RGB
+from glakit.geometry import IntRect
 
 if TYPE_CHECKING:
     from glakit.typing import Bool1DArray, Float1DArray, Int1DArray, IntPairArray, Tensor
@@ -23,7 +23,7 @@ from ..utils.data_io import load_numpy_dict, save_numpy_dict
 from ..utils.lookup_array import create_removal_lookup, invert_complete_lookup
 from ..utils.math import curve_length
 from ..utils.numpy import Sparse2DAccessor, bit_invert, np_first_true, np_groupby_mean
-from ..utils.rasterization import rasterize_line, rasterize_topology
+from ..utils.rasterization import line, rasterize_topology
 from ..vascular_data_objects import VGeoData, VGraph, VTree, VTreeBranch
 from .graph_simplification import extend_topology, simplify_passing_nodes
 
@@ -904,7 +904,7 @@ def read_branch_topology(
             c = curves[b.id]
             if c is None or len(c) <= 3:
                 p0, p1 = geodata.node_coord(b.node_ids)
-                c = rasterize_line(p0, p1)
+                c = line(p0, p1)
             if c.strides[0] < 0:
                 c = c.copy()
             with warnings.catch_warnings(action="ignore"):
@@ -939,7 +939,7 @@ def read_branch_topology(
         curve: IntPairArray = branch.curve().astype(np.int_)
         if curve is None or len(curve) < 3:
             p0, p1 = branch.tip_coord()
-            curve = rasterize_line(p0, p1)
+            curve = line(p0, p1)
         curve = curve[domain.contains(curve)]  # type: ignore
         N = len(curve)
         if N < 3:

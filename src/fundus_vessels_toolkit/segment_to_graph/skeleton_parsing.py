@@ -1,5 +1,4 @@
 import warnings
-from typing import List, Optional, Tuple
 
 import numpy as np
 import numpy.typing as npt
@@ -8,10 +7,6 @@ import torch
 from fundus_toolkits import FundusData
 
 from ..segment_to_graph import skeletonize
-from ..utils.cpp_extensions.fvt_cpp import detect_skeleton_nodes as detect_skeleton_nodes_cpp
-from ..utils.cpp_extensions.fvt_cpp import detect_skeleton_nodes_debug as detect_skeleton_nodes_debug_cpp
-from ..utils.cpp_extensions.fvt_cpp import parse_skeleton as parse_skeleton_cpp
-from ..utils.cpp_extensions.fvt_cpp import parse_skeleton_with_cleanup as parse_skeleton_with_cleanup_cpp
 from ..utils.lookup_array import create_removal_lookup
 from ..utils.torch import autocast_torch
 from ..vascular_data_objects import VGeoData, VGraph
@@ -19,7 +14,6 @@ from ..vascular_data_objects import VGeoData, VGraph
 
 def segmentation_to_vgraph(
     vessels: torch.Tensor | npt.NDArray[np.bool_],
-    fix_hollow=True,
     clean_branches_tips=20,
     clean_terminal_branches_tips=15,
     min_terminal_branch_length=4,
@@ -61,7 +55,6 @@ def segmentation_to_vgraph(
     return skeleton_to_vgraph(
         skel,
         vessels=vessels_np,
-        fix_hollow=fix_hollow,
         clean_branches_tips=clean_branches_tips,
         clean_terminal_branches_tips=clean_terminal_branches_tips,
         min_terminal_branch_length=min_terminal_branch_length,
@@ -73,12 +66,11 @@ def segmentation_to_vgraph(
 def skeleton_to_vgraph(
     skeleton_map: torch.Tensor | np.ndarray,
     vessels: torch.Tensor | np.ndarray | FundusData | None = None,
-    fix_hollow=True,
-    clean_branches_tips=20,
-    clean_terminal_branches_tips=15,
-    min_terminal_branch_length=4,
-    min_terminal_branch_calibre_ratio=1,
-    max_spurs_length=30,
+    clean_branches_tips: int = 20,
+    clean_terminal_branches_tips: int = 15,
+    min_terminal_branch_length: int = 4,
+    min_terminal_branch_calibre_ratio: float = 1,
+    max_spurs_length: int = 30,
 ) -> VGraph:
     """
     Parse a skeleton image into a graph of branches and nodes.
@@ -125,15 +117,7 @@ def skeleton_to_vgraph(
             vessels = vessels.vessels
         if isinstance(vessels, np.ndarray):
             vessels = torch.from_numpy(vessels)
-        vessels = vessels.cpu().bool()
-
-    if skeleton.dtype == torch.bool:
-        remove_endpoint_branches = min_terminal_branch_length > 0 or min_terminal_branch_calibre_ratio > 0
-        skeleton = detect_skeleton_nodes(
-            skeleton, fix_hollow=fix_hollow, remove_endpoint_branches=remove_endpoint_branches
-        )
-
-    skeleton = skeleton.int()
+        vessels = vessels.cpu()
 
     outs = parse_skeleton(
         skeleton,
@@ -169,7 +153,7 @@ def skeleton_to_vgraph(
     )
     if vessels is not None and clean_branches_tips > 0:
         tangents, calibres, boundaries = [], [], []
-        for t in outs[-1]:
+        for t in outs[-2]:
             tangents.append(VGeoData.Keys.TIPS_TANGENT.data_type(t[:, :2].numpy()))
             calibres.append(VGeoData.Keys.TIPS_CALIBRE.data_type(t[:, 2].numpy()))
             boundaries.append(VGeoData.Keys.TIPS_BOUNDARIES.data_type(t[:, 3:7].reshape(2, 2, 2).numpy()))
@@ -177,7 +161,10 @@ def skeleton_to_vgraph(
         geo_data.set_branch_data(VGeoData.Keys.TIPS_CALIBRE, calibres)
         geo_data.set_branch_data(VGeoData.Keys.TIPS_BOUNDARIES, boundaries)
 
-    return VGraph(branch_list, geo_data, node_count=len(nodes_yx))
+    graph = VGraph(branch_list, geo_data, node_count=len(nodes_yx))
+    if outs[-1].numel() != 0:
+        graph.branch_attr["av"] = outs[-1].numpy()
+    return graph
 
 
 @autocast_torch
@@ -190,7 +177,7 @@ def parse_skeleton(
     min_terminal_branch_calibre_ratio=1,
     max_spurs_length=30,
     adaptative_tangents=True,
-) -> Tuple[torch.Tensor, torch.Tensor, List[torch.Tensor], torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, torch.Tensor, list[torch.Tensor], torch.Tensor, torch.Tensor]:
     """
     Label the skeleton map with the junctions and endpoints.
 
@@ -235,7 +222,7 @@ def parse_skeleton(
         Array of shape [N, 2]: the (y, x) positions of the nodes in the skeleton.
 
     branches coordinates : list[Array[, 2]]
-        List of B arrays of shape [l, 2] containing the (y, x) positions of the consecutive pixels in the branch l.
+        list of B arrays of shape [l, 2] containing the (y, x) positions of the consecutive pixels in the branch l.
 
     branches tips infos : Array[B, 2, 7]
         Array of shape [B, 2, 7] containing geometrical information about each branch extremities.
@@ -244,13 +231,18 @@ def parse_skeleton(
             - [..., 2]: The calibre at the tips.
             - [..., 3:7]: The branch boundaries (b1y, b1x, b2y, b2x) at the tips.
     """  # noqa: E501
+    from ..utils.cpp_extensions.fvt_cpp import parse_skeleton as parse_skeleton_cpp
+    from ..utils.cpp_extensions.fvt_cpp import parse_skeleton_with_cleanup as parse_skeleton_with_cleanup_cpp
+
     skeleton_map = skeleton_map.cpu()
-    if skeleton_map.dtype == torch.bool:
-        skeleton_map = detect_skeleton_nodes(skeleton_map)
-    skeleton_map = skeleton_map.int()
+
+    if skeleton_map.dtype != torch.uint8:
+        skeleton_map = skeleton_map.bool()
 
     if segmentation_map is not None:
-        segmentation_map = segmentation_map.cpu().bool()
+        segmentation_map = segmentation_map.cpu()
+        if segmentation_map.dtype != torch.uint8:
+            segmentation_map = segmentation_map.bool()
         opts = dict(
             clean_branches_tips=clean_branches_tips,
             clean_terminal_branches_tips=clean_terminal_branches_tips,
@@ -297,5 +289,15 @@ def detect_skeleton_nodes(
             - 2: Vessel endpoint or junction
     """  # noqa: E501
     if debug:
+        from ..utils.cpp_extensions.fvt_cpp import detect_skeleton_nodes_debug as detect_skeleton_nodes_debug_cpp
+
         return detect_skeleton_nodes_debug_cpp(skeleton_map)
-    return detect_skeleton_nodes_cpp(skeleton_map.cpu().bool(), fix_hollow, remove_endpoint_branches, False)  # type: ignore
+    assert isinstance(skeleton_map, torch.Tensor)
+    if skeleton_map.dtype == torch.uint8:
+        from ..utils.cpp_extensions.fvt_cpp import detect_skeleton_nodes_uint8 as detect_skeleton_nodes_cpp
+
+        return detect_skeleton_nodes_cpp(skeleton_map.cpu(), fix_hollow, remove_endpoint_branches, False)  #
+    else:
+        from ..utils.cpp_extensions.fvt_cpp import detect_skeleton_nodes as detect_skeleton_nodes_cpp
+
+        return detect_skeleton_nodes_cpp(skeleton_map.cpu().bool(), fix_hollow, remove_endpoint_branches, False)  # type: ignore

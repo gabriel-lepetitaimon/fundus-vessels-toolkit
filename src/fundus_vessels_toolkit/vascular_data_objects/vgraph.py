@@ -23,6 +23,8 @@ from weakref import WeakSet
 import numpy as np
 import numpy.typing as npt
 import pandas as pd
+
+from fundus_toolkits.transform import Transform
 from glakit.geometry import (
     IntPoint,
     IntPointArray,
@@ -50,8 +52,6 @@ from glakit.typing import (
     as_int_1d,
     as_int_pairs,
 )
-
-from fundus_toolkits.transform import Transform
 
 from ..utils.bezier import BSpline
 from ..utils.cluster import reduce_chains, reduce_clusters
@@ -2133,13 +2133,27 @@ class VGraph:
 
         """  # noqa: E501
         duplicates = []
+
+        flipped = self._branch_list[:, 0] > self._branch_list[:, 1]
+        branch_list = self._branch_list.copy()
+        branch_list[flipped] = branch_list[flipped][:, ::-1]
+
+        _, inv, counts = np.unique(branch_list, return_inverse=True, return_counts=True, axis=0)
+        twin_branches = [np.argwhere(inv == twin_id).flatten() for twin_id in np.argwhere(counts > 1).flatten()]
+
         geodata = self.geometric_data()
         for twin_branches in self.twin_branches():
             curves = geodata.branch_curve(twin_branches)
-            for c0 in range(len(twin_branches)):
-                for c1 in range(c0 + 1, len(twin_branches)):
-                    if np.array_equal(curves[c0], curves[c1]):
-                        duplicates.append(twin_branches[[c0, c1]])
+            for b0 in range(len(twin_branches)):
+                c0 = curves[b0]
+                if len(c0) and flipped[b0]:
+                    c0 = c0[::-1]
+                for b in range(b0 + 1, len(twin_branches)):
+                    c = curves[b]
+                    if len(c) and flipped[b]:
+                        c = c[::-1]
+                    if np.array_equal(c, c0):
+                        duplicates.append(twin_branches[[b0, b]])
 
         return [np.array(_, dtype=np.int_) for _ in reduce_clusters(duplicates)]
 
@@ -2589,7 +2603,8 @@ class VGraph:
         if update_refs:
             nodes_reindex = add_empty_to_lookup(nodes_reindex, increment_index=False)
             for node in self._node_refs:
-                node._id = nodes_reindex[node._id + 1]
+                if node.is_valid():
+                    node._id = nodes_reindex[node._id + 1]
             for branch in self._branch_refs:
                 if branch.is_valid():
                     branch._node_ids = self._branch_list[branch._id]
@@ -3658,10 +3673,16 @@ class VGraph:
             nodes_to_remove.append(nodes[1:])
             nodes_lookup[nodes[1:]] = n0
 
+        if nodes_to_remove:
+            nodes_to_remove = np.unique(np.concatenate(nodes_to_remove, dtype=int))
+        else:
+            nodes_to_remove = np.array([], dtype=int)
+
         # 4. Update nodes references
         if graph._node_refs:
             resulting_nodes = np.unique(resulting_nodes)
-            nodes_lookup = add_empty_to_lookup(nodes_lookup, increment_index=False)
+            removal_lookup = create_removal_lookup(nodes_to_remove, length=graph.node_count)
+            nodes_lookup = add_empty_to_lookup(removal_lookup[nodes_lookup], increment_index=False)
             for node in graph._node_refs:
                 node._id = nodes_lookup[node._id + 1]
                 if node._id in resulting_nodes:
@@ -3675,7 +3696,6 @@ class VGraph:
             branch_lookup = np.arange(graph.branch_count, dtype=int)
 
         if len(nodes_to_remove) > 0:
-            nodes_to_remove = np.unique(np.concatenate(nodes_to_remove, dtype=int))
             graph._delete_node(nodes_to_remove, update_refs=False)
 
         # 6. Update branches references

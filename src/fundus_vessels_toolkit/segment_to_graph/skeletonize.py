@@ -31,3 +31,15 @@ def skeletonize(
         return medial_axis(vessel_bin_map)  # type: ignore
     else:
         return skimage_skeletonize(vessel_bin_map, method=method)
+
+
+def av_skeletonize(av_map: npt.NDArray[np.uint8]) -> npt.NDArray[np.uint8]:
+    """
+    Args:
+        av_map: Image containing the vessels as 0=background, 1=artery, 2=vein, 3=both, 4=unknown.
+    """
+    import torch
+
+    from ..utils.cpp_extensions import fvt_cpp
+
+    return fvt_cpp.skeletonize_av(torch.from_numpy(av_map)).numpy()

@@ -2,7 +2,7 @@
 
 std::tuple<std::vector<CurveYX>, std::vector<Sizes>, std::vector<CurveTangents>, std::vector<Scalars>,
            std::vector<IntPointPairs>, std::vector<Scalars>, std::vector<Sizes>, std::vector<BSpline>>
-extract_branches_geometry(std::vector<CurveYX>& branch_curves, const Tensor2DAcc<bool>& segmentation,
+extract_branches_geometry(std::vector<CurveYX>& branch_curves, const SegMap& segMap,
                           std::map<std::string, double> options, bool assume_contiguous) {
     // --- Parse Options ---
     bool adaptative_tangents = get_if_exists(options, "adaptative_tangents", 1.0) > 0;
@@ -37,7 +37,8 @@ extract_branches_geometry(std::vector<CurveYX>& branch_curves, const Tensor2DAcc
 // --- Extract geometry of each branches ---
 #pragma omp parallel for
     for (std::size_t curveI = 0; curveI < nCurves; curveI++) {
-        auto const& skelCurve = branch_curves[curveI];
+        auto const skelCurve = branch_curves[curveI];
+        const auto branchSegMap = segMap.for_branch(curveI);
         int skelCurveSize = (int)skelCurve.size();
 
         if (skelCurveSize == 0) continue;
@@ -79,15 +80,15 @@ extract_branches_geometry(std::vector<CurveYX>& branch_curves, const Tensor2DAcc
 
                 // Compute the calibre of the curve
                 if (return_calibre || return_boundaries || adaptative_tangents) {
-                    auto bound = fast_branch_boundaries(skelCurve, i, segmentation, tangent);
-                    float calibre;
+                    auto bound = fast_branch_boundaries(skelCurve, i, branchSegMap, tangent);
+                    float calibre = 0;
 
                     if (return_calibre || adaptative_tangents) {
                         calibre = fast_branch_calibre(bound[0], bound[1], tangent);
 
                         if (adaptative_tangents && calibre == calibre) {
                             tangent = adaptative_curve_tangent(skelCurve, i, calibre, true, true, start, end);
-                            bound = fast_branch_boundaries(skelCurve, i, segmentation, tangent);
+                            bound = fast_branch_boundaries(skelCurve, i, branchSegMap, tangent);
                             calibre = fast_branch_calibre(bound[0], bound[1], tangent);
                         }
                     }

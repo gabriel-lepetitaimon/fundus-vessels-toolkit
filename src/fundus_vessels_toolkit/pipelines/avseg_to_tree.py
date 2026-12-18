@@ -10,14 +10,13 @@ from typing import Literal, Tuple, overload
 import numpy as np
 import numpy.typing as npt
 import torch
-from glakit.geometry import IntPoint, Point
-from glakit.profiling import watch
 from skimage.morphology import isotropic_erosion
 
 from fundus_toolkits import AVLabel, FundusData
+from glakit.geometry import IntPoint, Point
+from glakit.profiling import watch
 
 from ..segment_to_graph.av_tree_parsing import assign_av_label, assign_av_label_centerline
-from ..segment_to_graph.geometry_parsing import derive_tips_geometry_from_curve_geometry
 from ..segment_to_graph.graph_simplification import GraphSimplifyArg, ReconnectEndpointsArg
 from ..segment_to_graph.vbranch_digraph import VBranchDigraph
 from ..utils import if_none
@@ -373,7 +372,7 @@ class GNNAVSegToTree(AVSegToTree):
     # --- Intermediate steps ---
     def to_vgraph(
         self,
-        fundus=None,
+        fundus: FundusData | None = None,
         /,
         *,
         av: npt.NDArray[np.uint8] | torch.Tensor | str | Path | EllipsisType = ...,
@@ -381,7 +380,9 @@ class GNNAVSegToTree(AVSegToTree):
         populate_geometry=True,
         simplify=True,
     ):
-        from ..utils.cpp_extensions import fvt_cpp
+        from ..segment_to_graph.geometry_parsing import populate_geometry as _populate_geometry
+        from ..segment_to_graph.skeleton_parsing import skeleton_to_vgraph
+        from ..segment_to_graph.skeletonize import av_skeletonize
 
         with watch("Prepare fundus data"):
             fundus = self.prepare_data(fundus, av=av, od=od)
@@ -390,6 +391,61 @@ class GNNAVSegToTree(AVSegToTree):
             if self.mask_optic_disc and fundus.od is not None:
                 mask = isotropic_erosion(fundus.od, fundus.od_diameter)  # type: ignore
                 av[mask] = 0
+
+        max_calibre = int(190 / fundus.scale)
+        with watch("Skeletonize"):
+            av_skel = av_skeletonize(av)
+        with watch("Parse AV graph"):
+            graph = skeleton_to_vgraph(
+                av_skel,
+                vessels=av,
+                clean_branches_tips=max_calibre,
+                min_terminal_branch_length=3,
+                min_terminal_branch_calibre_ratio=0.5,
+                max_spurs_length=0,
+            )
+
+        if populate_geometry:
+            with watch("Populate geometry"):
+                _populate_geometry(graph, av, inplace=True)
+
+        def merge_av_labels(branch_av: npt.NDArray[np.uint8]) -> np.uint8:
+            adj_av = np.bitwise_or.reduce(branch_av)
+            return np.uint8(AVLabel.UNK) if np.uint8(AVLabel.UNK) & adj_av else adj_av
+
+        if "av" in graph.branch_attr.columns:
+            with watch("Label nodes"):
+                branch_av = graph.branch_attr["av"].to_numpy(dtype=np.uint8)
+                for n in graph.nodes():
+                    n.attr["av"] = merge_av_labels(branch_av[n.adjacent_branch_ids])
+
+        if simplify:
+            with watch("Simplify AV graph"):
+                from ..segment_to_graph.graph_simplification import (
+                    merge_nodes_by_distance,
+                    merge_small_cycles,
+                    remove_orphan_branches,
+                    simplify_passing_nodes,
+                )
+
+                merge_nodes_by_distance(
+                    graph, max_distance=3, nodes_type="junction", relation="adjacent-iterative", inplace=True
+                )
+                merge_small_cycles(graph, max_calibre, inplace=True)
+
+                # Merge branch starting and ending at the same nodes
+                clusters = graph.branch_duplicates()
+                if clusters:
+                    merged_av = {}
+                    for c in clusters:
+                        merged_av[c[0]] = merge_av_labels(graph.branch_attr["av"].iloc[c].to_numpy(dtype=np.uint8))
+                    graph.branch_attr.loc[merged_av.keys(), "av"] = list(merged_av.values())
+                    graph.delete_branch(np.concatenate([c[1:] for c in clusters]), inplace=True)
+
+                simplify_passing_nodes(graph, min_angle=110, with_same_branch_attr="av", inplace=True)
+                remove_orphan_branches(graph, 3, inplace=True)
+
+        return graph
 
         # === Skeletonize and build graph independently for Art and Vei===
         max_calibre = int(190 / fundus.scale)

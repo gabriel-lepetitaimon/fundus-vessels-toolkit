@@ -6,9 +6,9 @@ from typing import Optional
 import numpy as np
 import numpy.typing as npt
 import torch
-from glakit.profiling import watch
 
 from fundus_vessels_toolkit.utils import if_none
+from glakit.profiling import watch
 
 from ..segment_to_graph import (
     GraphSimplifyArg,
@@ -179,7 +179,6 @@ class SegToGraph:
         return skeleton_to_vgraph(
             skeleton_mask,
             vessels=segmentation_mask,
-            fix_hollow=self.fix_hollow,
             clean_branches_tips=self.clean_branches_tips,
             min_terminal_branch_length=self.min_terminal_branch_length,
             min_terminal_branch_calibre_ratio=self.min_terminal_branch_calibre_ratio,

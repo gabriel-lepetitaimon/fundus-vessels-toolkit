@@ -17,21 +17,64 @@
  *             === SKELETON PARSING ===
  *********************************************************************************************/
 
-std::tuple<torch::Tensor, torch::Tensor, std::vector<torch::Tensor>> parse_skeleton(torch::Tensor labelMap) {
+std::tuple<torch::Tensor, torch::Tensor, std::vector<torch::Tensor>, torch::Tensor> parse_skeleton(
+    torch::Tensor skeletonMap) {
+    bool is_rank = skeletonMap.dtype() == torch::kInt;
+    bool is_av = skeletonMap.dtype() == torch::kUInt8;
+    auto skeletonRank = is_rank ? skeletonMap
+                        : is_av ? detect_skeleton_nodes<uint8_t>(skeletonMap, true, true, false)
+                                : detect_skeleton_nodes<bool>(skeletonMap, true, true, false);
+
     // --- Parse the skeleton ---
-    auto [edge_list, branches_curves, node_yx] = parse_skeleton_to_graph(labelMap);
-    return {edge_list_to_tensor(edge_list), vector_to_tensor(node_yx), vectors_to_tensors(branches_curves)};
+    auto [edge_list, branches_curves, node_yx] =
+        is_av ? parse_skeleton_to_graph(skeletonRank, skeletonMap) : parse_skeleton_to_graph(skeletonRank);
+
+    std::vector<uint8_t> branches_av;
+    if (is_av) {
+        auto skel_acc = skeletonMap.accessor<uint8_t, 2>();
+        branches_av.reserve(edge_list.size());
+        for (const auto& c : branches_curves) {
+            if (c.empty())
+                branches_av.push_back(4);  // Unknown
+            else
+                branches_av.push_back(skel_acc[c[0].y][c[0].x]);
+        }
+    }
+    return {edge_list_to_tensor(edge_list), vector_to_tensor(node_yx), vectors_to_tensors(branches_curves),
+            vector_to_tensor(branches_av)};
 }
 
-std::tuple<torch::Tensor, torch::Tensor, std::vector<torch::Tensor>, torch::Tensor> parse_skeleton_with_cleanup(
-    torch::Tensor labelMap, torch::Tensor segmentation, std::map<std::string, double> options = {}) {
+std::tuple<torch::Tensor, torch::Tensor, std::vector<torch::Tensor>, torch::Tensor, torch::Tensor>
+parse_skeleton_with_cleanup(torch::Tensor skeletonMap, torch::Tensor segmentation,
+                            std::map<std::string, double> options = {}) {
+    bool is_rank = skeletonMap.dtype() == torch::kInt;
+    bool is_av = skeletonMap.dtype() == torch::kUInt8;
+    auto skeletonRank = is_rank ? skeletonMap
+                        : is_av ? detect_skeleton_nodes<uint8_t>(skeletonMap, false, true, false)
+                                : detect_skeleton_nodes<bool>(skeletonMap, true, true, false);
+
     // --- Parse the skeleton ---
-    auto [edge_list, branches_curves, node_yx] = parse_skeleton_to_graph(labelMap);
-    auto labels_acc = labelMap.accessor<int, 2>();
-    auto seg_acc = segmentation.accessor<bool, 2>();
+    auto [edge_list, branches_curves, node_yx] =
+        is_av ? parse_skeleton_to_graph(skeletonRank, skeletonMap) : parse_skeleton_to_graph(skeletonRank);
+    auto labels_acc = skeletonRank.accessor<int, 2>();
 
     double min_spurs_length = get_if_exists(options, "min_spurs_length", 0.);
     if (min_spurs_length > 0) remove_small_spurs(min_spurs_length + 1, edge_list, branches_curves, node_yx, labels_acc);
+
+    std::vector<uint8_t> branches_av;
+    if (is_av) {
+        auto skel_acc = skeletonMap.accessor<uint8_t, 2>();
+        branches_av.reserve(edge_list.size());
+        for (const auto& c : branches_curves) {
+            if (c.empty())
+                branches_av.push_back(4);  // Unknown
+            else
+                branches_av.push_back(skel_acc[c[0].y][c[0].x]);
+        }
+    }
+    SegMap seg_map = segmentation.scalar_type() == torch::kBool
+                         ? SegMap(segmentation.accessor<bool, 2>())
+                         : SegMap(segmentation.accessor<uint8_t, 2>(), branches_av);
 
     // --- Clean the branches tips ---
     double clean_branches_tips = get_if_exists(options, "clean_branches_tips", 0.);
@@ -41,7 +84,7 @@ std::tuple<torch::Tensor, torch::Tensor, std::vector<torch::Tensor>, torch::Tens
     if (clean_branches_tips > 0) {
         auto const& adj_list = edge_list_to_adjlist(edge_list, node_yx.size());
         auto const tangents_calibres =
-            clean_branches_skeleton(branches_curves, labels_acc, seg_acc, adj_list, clean_branches_tips,
+            clean_branches_skeleton(branches_curves, labels_acc, seg_map, adj_list, clean_branches_tips,
                                     clean_terminal_branches_tips, adaptativeTangent);
         const long n_branches = (long)tangents_calibres.size();
         // Convert tip geometry to tensor
@@ -67,29 +110,38 @@ std::tuple<torch::Tensor, torch::Tensor, std::vector<torch::Tensor>, torch::Tens
     if (min_spurs_length > 0 || spurs_calibre_factor > 0) {
         double max_spurs_length = get_if_exists(options, "max_spurs_length", std::numeric_limits<double>::max());
         branch_to_remove =
-            find_spurs(branches_curves, edge_list, seg_acc, min_spurs_length, spurs_calibre_factor, max_spurs_length);
+            find_spurs(branches_curves, edge_list, seg_map, min_spurs_length, spurs_calibre_factor, max_spurs_length);
     }
     for (auto& edge : edge_list)
         if (edge.start == edge.end && branches_curves[edge.id].size() == 0) branch_to_remove.push_back(edge);
 
-    if (branch_to_remove.size() > 0) {
-        remove_branches(branch_to_remove, branches_curves, labels_acc, edge_list);
+    if (!branch_to_remove.empty()) {
+        remove_branches(branch_to_remove, branches_curves, labels_acc, edge_list, branches_av);
         if (tangents_calibres_tensor.size(0) > 0) {
             std::vector<int> branch_ids;
             branch_ids.reserve(branch_to_remove.size());
             for (auto const& spur : branch_to_remove) branch_ids.push_back(spur.id);
             tangents_calibres_tensor = remove_rows(tangents_calibres_tensor, branch_ids);
         }
-        // !! The adj_list is not updated, but it is not used anymore !!
+        // !! The adj_list is updated below !!
     }
 
     // --- Remove singleton nodes ---
     remove_singleton_nodes(edge_list, node_yx, labels_acc);
 
-    return {edge_list_to_tensor(edge_list), vector_to_tensor(node_yx), vectors_to_tensors(branches_curves),
-            tangents_calibres_tensor};
-}
+    // --- Snap terminal nodes to their branch curve ---
+    auto const& final_adj_list = edge_list_to_adjlist(edge_list, node_yx.size());
+    for (std::size_t n = 0; n < node_yx.size(); n++) {
+        if (final_adj_list[n].size() == 1) {
+            auto const& edge = *final_adj_list[n].begin();
+            auto const& curve = branches_curves[edge.id];
+            if (!curve.empty()) node_yx[n] = edge.is_first(n) ? curve.front() : curve.back();
+        }
+    }
 
+    return {edge_list_to_tensor(edge_list), vector_to_tensor(node_yx), vectors_to_tensors(branches_curves),
+            tangents_calibres_tensor, vector_to_tensor(branches_av)};
+}
 /*********************************************************************************************
  *             === BRANCH GEOMETRY ===
  *********************************************************************************************/
@@ -109,12 +161,22 @@ std::tuple<torch::Tensor, torch::Tensor, std::vector<torch::Tensor>, torch::Tens
  */
 std::vector<std::vector<torch::Tensor>> extract_branches_geometry_from_curves(
     std::vector<torch::Tensor> branch_curves, const torch::Tensor& segmentation,
-    std::map<std::string, double> options = {}) {
-    auto const& seg_acc = segmentation.accessor<bool, 2>();
+    std::map<std::string, double> options = {}, const torch::Tensor& branch_labels = torch::empty({0}, torch::kUInt8)) {
     std::vector<CurveYX> curves;
     tensors_to_curves(branch_curves, curves);
+
+    bool use_labels = segmentation.scalar_type() == torch::kUInt8;
+    std::vector<uint8_t> labels;
+    if (use_labels) {
+        TORCH_CHECK(branch_labels.numel() == curves.size(),
+                    "branch_labels must be defined when segmentation is of type uint8");
+        tensor_to_vector<uint8_t>(branch_labels, labels);
+    }
+    SegMap seg_map =
+        use_labels ? SegMap(segmentation.accessor<uint8_t, 2>(), labels) : SegMap(segmentation.accessor<bool, 2>());
+
     auto const& [cleanedCurves, curveSplits, tangents, calibres, boundaries, curvatures, curv_roots, bsplines] =
-        extract_branches_geometry(curves, seg_acc, options);
+        extract_branches_geometry(curves, seg_map, options);
 
     // --- Convert to tensor ---
     std::vector<std::vector<torch::Tensor>> out;
@@ -809,7 +871,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
     m.def("terminal_tips", &terminal_tips, "Find terminal branch tips.");
 
     // === Skeleton.h ===
-    m.def("detect_skeleton_nodes", &detect_skeleton_nodes, "Detect junctions and endpoints in a skeleton.");
+    m.def("detect_skeleton_nodes", &detect_skeleton_nodes<bool>, "Detect junctions and endpoints in a skeleton.");
+    m.def("detect_skeleton_nodes_uint8", &detect_skeleton_nodes<uint8_t>,
+          "Detect junctions and endpoints in an uint8 skeleton.");
     m.def("detect_skeleton_nodes_debug", &detect_skeleton_nodes_debug, "Detect junctions and endpoints in a skeleton.");
     m.def("skeletonize", &skeletonize, "Skeletonize a binary image.");
     m.def("skeletonize_av", &skeletonize_av, "Skeletonize a uint8 image of AV labels.");

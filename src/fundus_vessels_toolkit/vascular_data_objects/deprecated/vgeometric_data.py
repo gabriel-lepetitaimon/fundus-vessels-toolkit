@@ -10,6 +10,9 @@ from weakref import ref
 
 import numpy as np
 import numpy.typing as npt
+
+from fundus_toolkits import FundusData
+from fundus_toolkits.transform import IdentityTransform, Transform, Translation
 from glakit.geometry import (
     IntPoint,
     IntPointArray,
@@ -38,9 +41,6 @@ from glakit.typing import (
     as_int_1d,
 )
 
-from fundus_toolkits import FundusData
-from fundus_toolkits.transform import IdentityTransform, Transform, Translation
-
 from ...utils.bezier import BSpline, BSplineLike
 from ...utils.cluster import remove_consecutive_duplicates
 from ...utils.cpp_optimized import discontiguous_index
@@ -49,7 +49,7 @@ from ...utils.exceptions import CheckReport
 from ...utils.lookup_array import invert_lookup, reorder_array
 from ...utils.math import nearest_point_on_segment
 from ...utils.numpy import array_is_equal, array_list_is_equal, readonly
-from ...utils.rasterization import rasterize_line
+from ...utils.rasterization import line
 from .vbranch_geodata import (
     BranchGeoDataEditContext,
     VBranchBSpline,
@@ -391,7 +391,7 @@ class VGeometricData:
 
         def from_node(b_id) -> IntPointArray:
             nodes = self.parent_graph.branch_list[b_id]
-            return rasterize_line(*self.node_coord(nodes).round())
+            return line(*self.node_coord(nodes).round())
 
         if ids is None:
             is_single = False

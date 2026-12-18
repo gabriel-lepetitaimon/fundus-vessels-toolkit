@@ -1,7 +1,6 @@
-from typing import Optional
-
 import numpy as np
 import torch
+
 from glakit.geometry import IntPointArray, IntPointLike, as_int_point, as_point
 
 from .cpp_extensions.fvt_cpp import rasterize_branch as rasterize_branch_cpp
@@ -143,10 +142,7 @@ def rasterize_branch(
     return rasterize_branch_cpp(curve, boundaries, outTensor, fill_value, bridge_gap_smaller_than)
 
 
-def rasterize_line(
-    p0: IntPointLike,
-    p1: IntPointLike,
-) -> IntPointArray:
+def line(p0: IntPointLike, p1: IntPointLike) -> IntPointArray:
     """
     Rasterizes a line between two points.
 

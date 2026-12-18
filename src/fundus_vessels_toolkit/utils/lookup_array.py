@@ -1,8 +1,9 @@
 import warnings
-from typing import Any, Literal, Mapping, Optional, TypeVar, overload
+from typing import Any, Literal, Mapping, TypeVar, overload
 
 import numpy as np
 import numpy.typing as npt
+
 from glakit.typing import Int1DArray, Int1DArrayLike, as_int_1d
 
 from .binary_mask import index_to_mask

@@ -2,9 +2,9 @@ from types import EllipsisType
 from typing import Literal
 
 import numpy as np
-from glakit.geometry import IntRect
 
 from fundus_toolkits import FundusData
+from glakit.geometry import IntRect
 
 from ..utils.bezier import BSpline
 from ..utils.graph.measures import curve_tangent, extract_branch_geometry
@@ -52,15 +52,20 @@ def populate_geometry(
         return vgraph
 
     geo_data = vgraph.geometric_data()
+    use_av = "av" in vgraph.branch_attr.columns
 
     if vessel_segmentation is None:
         try:
-            assert geo_data.fundus_data is not None
-            vessel_segmentation = geo_data.fundus_data.vessels
+            assert geo_data.fundus_data is not None and geo_data.fundus_data.has_vessels
+            vessel_segmentation = geo_data.fundus_data
         except (AttributeError, AssertionError):
             raise ValueError("No vessel segmentation provided and no vessel segmentation found in the graph.") from None
-    elif isinstance(vessel_segmentation, FundusData):
-        vessel_segmentation = vessel_segmentation.vessels
+    if isinstance(vessel_segmentation, FundusData):
+        if use_av and not vessel_segmentation.has_av:
+            use_av = False
+        vessel_segmentation = vessel_segmentation.av if use_av else vessel_segmentation.vessels
+    else:
+        vessel_segmentation = vessel_segmentation.astype(np.uint8) if use_av else vessel_segmentation.astype(bool)
 
     curves = geo_data.branch_curve()
     valid_curves_id = np.argwhere([c is not None and len(c) > 1 for c in curves]).flatten()
@@ -79,6 +84,7 @@ def populate_geometry(
         return_curvature=True,
         return_curvature_roots=True,
         extract_bspline=True,
+        branch_labels=vgraph.branch_attr["av"].to_numpy(dtype=np.uint8)[valid_curves_id] if use_av else None,
     )
 
     # Check if the calibres are valid

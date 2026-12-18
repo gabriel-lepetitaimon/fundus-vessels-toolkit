@@ -10,6 +10,9 @@ from weakref import ref
 
 import numpy as np
 import numpy.typing as npt
+
+from fundus_toolkits import FundusData
+from fundus_toolkits.transform import AffineTransform, IdentityTransform, Transform, Translation
 from glakit.geometry import (
     Float2DArray,
     IntPoint,
@@ -40,9 +43,6 @@ from glakit.typing import (
     as_int_1d,
 )
 
-from fundus_toolkits import FundusData
-from fundus_toolkits.transform import AffineTransform, IdentityTransform, Transform, Translation
-
 from ..utils.bezier import BSpline, BSplineLike
 from ..utils.cluster import remove_consecutive_duplicates
 from ..utils.cpp_optimized import discontiguous_index
@@ -51,7 +51,7 @@ from ..utils.exceptions import CheckReport
 from ..utils.lookup_array import invert_lookup, reorder_array
 from ..utils.math import nearest_point_on_segment
 from ..utils.numpy import array_is_equal, array_list_is_equal, readonly
-from ..utils.rasterization import rasterize_line
+from ..utils.rasterization import line
 from .vbranch_geodata import (
     BranchGeoDataEditContext,
     VBranchBoundaries,
@@ -458,7 +458,7 @@ class VGeoData:
 
         def from_node(b_id: int) -> IntPointArray:
             nodes = self.parent_graph.branch_list[b_id]
-            return rasterize_line(*self.node_coord(nodes).round())
+            return line(*self.node_coord(nodes).round())
 
         if ids is None:
             is_single = False
@@ -855,11 +855,13 @@ class VGeoData:
         ids = np.arange(self.branch_count) if branch_id is None else as_int_1d(branch_id)
 
         if isinstance(attr_data, (VBranchGeoDataBase, np.ndarray)):
-            assert len(ids) == 1
+            assert len(ids) == 1, "When setting a single attribute value, branch_id must be a single branch."
             items_seq: Sequence[VBranchGeoDataLike[T] | None] = [attr_data]
         else:
             items_seq = list(attr_data)
-            assert len(items_seq) == len(ids)
+            assert len(items_seq) == len(ids), (
+                f"The number of attribute values ({len(items_seq)}) must match the number of branches ({len(ids)})."
+            )
 
         if rk not in self._branch_attr:
             self._branch_attr[rk] = [attr_type.empty() for _ in range(self.branch_count)]
@@ -1881,8 +1883,6 @@ class VGeoData:
             draw_skeleton_labels(curves, torch.from_numpy(branch_label_map), nodes_coord, branch_list, interpolate)
 
         if boundaries or calibre:
-            from skimage.draw import line
-
             if boundaries_attr is None:
                 if self.has_branch_data(Keys.BOUNDARIES):
                     bound_key = Keys.BOUNDARIES
@@ -1915,9 +1915,10 @@ class VGeoData:
                             lines += [(Point(*boundL), Point(*boundR), branch_id + 1)]
                         lines += [(Point(*bounds_lr[-1, 0]), Point(*bounds_lr[-1, 1]), branch_id + 1)]
 
+                domain = IntRect(branch_label_map.shape)
                 for p0, p1, color in lines:
-                    if p0 != p1 and p0 in self.domain and p1 in self.domain:
-                        branch_label_map[line(*p0, *p1)] = color
+                    if p0 != p1 and domain.contains_point([p0, p1]).all():
+                        branch_label_map[*line(p0, p1).T] = color
 
             if boundaries:
                 bounds_lr = [np.asarray(_).astype(np.int32) for _ in boundaries_data]

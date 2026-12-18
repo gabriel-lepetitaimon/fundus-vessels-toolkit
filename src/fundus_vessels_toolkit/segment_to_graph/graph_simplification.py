@@ -431,13 +431,13 @@ def merge_small_cycles(graph: VGraph, max_cycle_size: float, inplace=False) -> V
     import networkx as nx
 
     nodes_coord = graph.node_coord()
-    nx_graph = nx.from_numpy_array(graph.node_adjacency_matrix(), create_using=nx.DiGraph)
-    cycles = [_ for _ in nx.chordless_cycles(nx_graph, length_bound=4) if len(_) > 2]
+    nx_graph = nx.from_numpy_array(graph.node_adjacency_matrix(), create_using=nx.Graph)
+    cycles = [[int(_) for _ in cycle] for cycle in nx.chordless_cycles(nx_graph, length_bound=4) if len(cycle) > 2]
     cycles_max_dist = [nodes_coord[cycle].distance_matrix().max() for cycle in cycles]
     cycles = [cycle for cycle, max_dist in zip(cycles, cycles_max_dist, strict=True) if max_dist < max_cycle_size]
     if len(cycles) == 0:
         return graph
-    cycles = reduce_clusters(cycles)
+
     return graph.merge_nodes(cycles, inplace=inplace)
 
 

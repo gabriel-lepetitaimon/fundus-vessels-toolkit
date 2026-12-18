@@ -24,6 +24,8 @@ torch::Tensor node_accessible_from_root(const torch::Tensor& edge_index, int N, 
  **************************************************************************************/
 void remove_branches(std::vector<Edge> branchesToRemove, std::vector<CurveYX>& branchCurves,
                      Tensor2DAcc<int>& branchesLabelMap, EdgeList& edge_list);
+void remove_branches(std::vector<Edge> branchesToRemove, std::vector<CurveYX>& branchCurves,
+                     Tensor2DAcc<int>& branchesLabelMap, EdgeList& edge_list, std::vector<uint8_t>& branches_av);
 
 void remove_nodes(std::vector<std::size_t> nodesIdToRemove, EdgeList& edge_list, std::vector<IntPoint>& nodeCoords,
                   Tensor2DAcc<int>& labelMap);

@@ -41,8 +41,8 @@ constexpr std::array<bool, 256> generate_simple_point_lookup() {
 }
 static constexpr std::array<bool, 256> IS_SIMPLE_POINT_LOOKUP = generate_simple_point_lookup();
 
-template <typename T>
-uint8_t get_neighborhood(const Tensor2DAcc<T>& z, int y, int x, std::function<bool(const T&, const T&)> is_same) {
+template <typename S>
+uint8_t get_neighborhood(const Tensor2DAcc<S>& z, int y, int x, std::function<bool(const S&, const S&)> is_same) {
     uint8_t neighbors = 0;
     const uint8_t& a = z[y][x];
     if (is_same(a, z[y - 1][x - 1])) neighbors |= 0b10000000;
@@ -145,9 +145,9 @@ void connected_components(const torch::Tensor& segMap, std::function<bool(const 
 }
 
 // -------------------------------------------------------------------------------------------------------------------
-template <typename T>
-torch::Tensor _skeletonize(const torch::Tensor& segMap, std::function<bool(const T&)> is_true,
-                           std::function<bool(const T&, const T&)> is_same) {
+template <typename S>
+torch::Tensor _skeletonize(const torch::Tensor& segMap, std::function<bool(const S&)> is_true,
+                           std::function<bool(const S&, const S&)> is_same, bool useSegMap = false) {
     /*
     Skeletonize a binary segmentation map using the Zhang-Suen thinning algorithm.
 
@@ -160,9 +160,9 @@ torch::Tensor _skeletonize(const torch::Tensor& segMap, std::function<bool(const
     TORCH_CHECK_VALUE(segMap.dim() == 2, "segMap must be a 2D tensor");
 
     const int H = segMap.size(0), W = segMap.size(1);
-    auto workSegMap = torch::zeros({H + 2, W + 2}, segMap.dtype());
-    workSegMap.slice(0, 1, H + 1).slice(1, 1, W + 1) = segMap;
-    auto seg_acc = workSegMap.accessor<T, 2>();
+    auto workSegMap = useSegMap ? segMap : torch::zeros({H + 2, W + 2}, segMap.dtype());
+    if (!useSegMap) workSegMap.slice(0, 1, H + 1).slice(1, 1, W + 1) = segMap;
+    auto seg_acc = workSegMap.accessor<S, 2>();
 
     auto skelMap = torch::zeros({H, W}, torch::dtype(torch::kBool));
     auto skel_acc = skelMap.accessor<bool, 2>();
@@ -228,6 +228,27 @@ bool is_av_same(const uint8_t& a, const uint8_t& b) {
     }
 }
 
+inline std::pair<uint8_t, uint8_t> get_av_neighborhoods(const Tensor2DAcc<uint8_t>& work_acc, int y, int x) {
+    uint8_t p0 = work_acc[y - 1][x - 1];
+    uint8_t p1 = work_acc[y - 1][x];
+    uint8_t p2 = work_acc[y - 1][x + 1];
+    uint8_t p3 = work_acc[y][x + 1];
+    uint8_t p4 = work_acc[y + 1][x + 1];
+    uint8_t p5 = work_acc[y + 1][x];
+    uint8_t p6 = work_acc[y + 1][x - 1];
+    uint8_t p7 = work_acc[y][x - 1];
+
+    // Extraction du bit 0 (ART) positionné de 7 à 0
+    uint8_t n_art = ((p0 & 1) << 7) | ((p1 & 1) << 6) | ((p2 & 1) << 5) | ((p3 & 1) << 4) | ((p4 & 1) << 3) |
+                    ((p5 & 1) << 2) | ((p6 & 1) << 1) | (p7 & 1);
+
+    // Extraction du bit 1 (VEI) décalé à sa position cible
+    uint8_t n_vei = ((p0 & 2) << 6) | ((p1 & 2) << 5) | ((p2 & 2) << 4) | ((p3 & 2) << 3) | ((p4 & 2) << 2) |
+                    ((p5 & 2) << 1) | (p6 & 2) | ((p7 & 2) >> 1);
+
+    return {n_art, n_vei};
+}
+
 /**
  * @brief Skeletonize a binary segmentation map using the Zhang-Suen thinning algorithm.
  *
@@ -238,7 +259,94 @@ bool is_av_same(const uint8_t& a, const uint8_t& b) {
 torch::Tensor skeletonize_av(const torch::Tensor& segMap) {
     TORCH_CHECK_VALUE(segMap.scalar_type() == torch::kUInt8, "segMap must be a uint8 tensor");
 
-    return _skeletonize<uint8_t>(segMap, [](const uint8_t& v) { return v != 0; }, &is_av_same);
+    const int H = segMap.size(0), W = segMap.size(1);
+    auto seg_acc = segMap.accessor<uint8_t, 2>();
+
+    // Bit 0 (1) = ART, Bit 1 (2) = VEI. BOTH (3) active les deux bits (1 | 2 = 3).
+    auto workSegMap = torch::zeros({H + 2, W + 2}, torch::dtype(torch::kUInt8));
+    auto work_acc = workSegMap.accessor<uint8_t, 2>();
+
+    // Même encodage par bits pour le squelette verrouillé
+    auto skelMap = torch::zeros({H, W}, torch::dtype(torch::kUInt8));
+    auto skel_acc = skelMap.accessor<uint8_t, 2>();
+
+    // 1. Initialisation unique des deux masques
+#pragma omp parallel for collapse(2)
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            uint8_t v = seg_acc[y][x];
+            if (v != 0) {
+                uint8_t mask = 0;
+                if (v != static_cast<uint8_t>(AVType::VEI)) mask |= 1;  // ART ou BOTH ou UNK
+                if (v != static_cast<uint8_t>(AVType::ART)) mask |= 2;  // VEI ou BOTH ou UNK
+                work_acc[y + 1][x + 1] = mask;
+            }
+        }
+    }
+
+    // Helper pour extraire le voisinage de 8 bits pour un canal donné (mask = 1 ou 2)
+    auto get_bit_neighborhood = [&](int y, int x, uint8_t bit_mask) -> uint8_t {
+        uint8_t n = 0;
+        if (work_acc[y - 1][x - 1] & bit_mask) n |= 0b10000000;
+        if (work_acc[y - 1][x] & bit_mask) n |= 0b01000000;
+        if (work_acc[y - 1][x + 1] & bit_mask) n |= 0b00100000;
+        if (work_acc[y][x + 1] & bit_mask) n |= 0b00010000;
+        if (work_acc[y + 1][x + 1] & bit_mask) n |= 0b00001000;
+        if (work_acc[y + 1][x] & bit_mask) n |= 0b00000100;
+        if (work_acc[y + 1][x - 1] & bit_mask) n |= 0b00000010;
+        if (work_acc[y][x - 1] & bit_mask) n |= 0b00000001;
+        return n;
+    };
+
+    // Stocke le point et le bit concerné (1 pour ART, 2 pour VEI)
+    struct BitCandidate {
+        int y, x;
+        uint8_t bit;
+    };
+    std::vector<BitCandidate> candidates;
+
+    // 2. Boucle de Zhang-Suen unifiée
+    bool has_changed;
+    do {
+        has_changed = false;
+        for (auto [dy, dx] : std::array<std::pair<int, int>, 4>{{{-1, 0}, {+1, 0}, {0, +1}, {0, -1}}}) {
+            candidates.clear();
+#pragma omp declare reduction( \
+        merge : std::vector<BitCandidate> : omp_out.insert(omp_out.end(), omp_in.begin(), omp_in.end()))
+#pragma omp parallel for collapse(2) reduction(merge : candidates)
+            for (int y = 1; y <= H; ++y) {
+                for (int x = 1; x <= W; ++x) {
+                    uint8_t active = work_acc[y][x] & ~skel_acc[y - 1][x - 1];
+                    if (active == 0) continue;
+
+                    // Traitement des 2 canaux (bit = 1 puis bit = 2)
+                    for (uint8_t bit : {uint8_t(1), uint8_t(2)}) {
+                        if ((active & bit) && !(work_acc[y + dy][x + dx] & bit)) {
+                            if (IS_SIMPLE_POINT_LOOKUP[get_bit_neighborhood(y, x, bit)]) {
+                                candidates.push_back({y, x, bit});
+                            } else {
+                                skel_acc[y - 1][x - 1] |= bit;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Résolution séquentielle des candidats
+            for (const auto& c : candidates) {
+                if (IS_SIMPLE_POINT_LOOKUP[get_bit_neighborhood(c.y, c.x, c.bit)]) {
+                    work_acc[c.y][c.x] &= ~c.bit;  // Efface uniquement le bit concerné
+                    has_changed = true;
+                } else {
+                    skel_acc[c.y - 1][c.x - 1] |= c.bit;  // Verrouille le bit dans le squelette
+                }
+            }
+        }
+    } while (has_changed);
+
+    // 3. skelMap contient déjà le résultat exact :
+    // 0 = BKG, 1 = ART (bit 0), 2 = VEI (bit 1), 3 = BOTH (bits 0 et 1)
+    return skelMap;
 }
 
 /**

@@ -4,29 +4,57 @@
 #include "bezier.h"
 #include "common.h"
 
+class SegMap {
+   public:
+    SegMap(const Tensor2DAcc<bool>& seg) : bool_seg(seg), av(0), is_bool(true) {}
+    SegMap(const Tensor2DAcc<uint8_t>& seg, const std::vector<uint8_t>& branches_av)
+        : av_seg(seg), branches_av(&branches_av), av(0), is_bool(false) {}
+    SegMap(const Tensor2DAcc<uint8_t>& seg, uint8_t av) : av_seg(seg), branches_av(nullptr), av(av), is_bool(false) {}
+
+    inline bool operator[](const IntPoint& p) const {
+        if (is_bool) return bool_seg[p.y][p.x];
+        const uint8_t val = av_seg[p.y][p.x];
+        return (val > 0) && (av == 0 || ((val & av) == av));
+    }
+
+    inline IntPoint size() const {
+        return is_bool ? IntPoint{bool_seg.size(0), bool_seg.size(1)} : IntPoint{av_seg.size(0), av_seg.size(1)};
+    }
+
+    inline SegMap for_branch(std::size_t branch) const {
+        if (is_bool || !branches_av) return *this;
+        return SegMap(av_seg, (*branches_av)[branch]);
+    }
+
+   private:
+    union {
+        Tensor2DAcc<bool> bool_seg;
+        Tensor2DAcc<uint8_t> av_seg;
+    };
+    const std::vector<uint8_t>* branches_av = nullptr;
+    uint8_t av = 0;
+    bool is_bool;
+};
+
 /**************************************************************************************
  *              === BRANCH_CALIBRE.CPP ===
  **************************************************************************************/
-
 static const float INVALID_CALIBRE = std::numeric_limits<float>::quiet_NaN();
 
 inline bool is_valid_calibre(float calibre) { return !std::isnan(calibre); }
 
-std::array<IntPoint, 2> fast_branch_boundaries(const CurveYX& curveYX, const std::size_t i,
-                                               const Tensor2DAcc<bool>& segmentation, const Point& tangent);
-std::array<IntPoint, 2> fast_branch_boundaries(const CurveYX& curveYX, const std::size_t i,
-                                               const Tensor2DAcc<bool>& segmentation);
-std::vector<std::array<IntPoint, 2>> fast_branch_boundaries(const CurveYX& curveYX,
-                                                            const Tensor2DAcc<bool>& segmentation,
+std::array<IntPoint, 2> fast_branch_boundaries(const CurveYX& curveYX, const std::size_t i, const SegMap& segmentation,
+                                               const Point& tangent);
+std::array<IntPoint, 2> fast_branch_boundaries(const CurveYX& curveYX, const std::size_t i, const SegMap& segmentation);
+std::vector<std::array<IntPoint, 2>> fast_branch_boundaries(const CurveYX& curveYX, const SegMap& segmentation,
                                                             const std::vector<Point>& tangents,
                                                             const std::vector<int>& evaluateAtID = {});
 
 float fast_branch_calibre(const Point& boundL, const Point& boundR, const Point& tangent = {0, 0});
-float fast_branch_calibre(const CurveYX& curveYX, std::size_t i, const Tensor2DAcc<bool>& segmentation,
-                          const Point& tangent);
-Scalars fast_branch_calibre(const CurveYX& curveYX, const Tensor2DAcc<bool>& segmentation,
-                            const std::vector<Point>& tangents, const std::vector<int>& evaluateAtID = {});
-Scalars fast_branch_calibre(const CurveYX& curveYX, const Tensor2DAcc<bool>& segmentation,
+float fast_branch_calibre(const CurveYX& curveYX, std::size_t i, const SegMap& segmentation, const Point& tangent);
+Scalars fast_branch_calibre(const CurveYX& curveYX, const SegMap& segmentation, const std::vector<Point>& tangents,
+                            const std::vector<int>& evaluateAtID = {});
+Scalars fast_branch_calibre(const CurveYX& curveYX, const SegMap& segmentation,
                             const std::vector<int>& evaluateAtID = {});
 
 /**************************************************************************************
@@ -105,14 +133,46 @@ torch::Tensor draw_skeleton_labels(const std::vector<torch::Tensor>& branchCurve
 /**************************************************************************************
  *              === BRANCH_INTERCEPT.CPP ===
  **************************************************************************************/
+
+/**
+ * @brief Track the first not-segmented pixels on two semi-infinite lines
+ * defined by a start point and a direction. The first line is tracked in the
+ * direction of the direction vector, while the second line is tracked in the
+ * opposite direction.
+ *
+ * @param start The start point of the line.
+ * @param direction The direction of the line.
+ * @param segmentation An accessor to a 2D tensor of shape (H, W) containing the
+ * binary segmentation.
+ * @param max_distance The maximum distance to track.
+ *
+ * @return The first point of the line for which the segmentation is false. If
+ * no such point is found, return IntPoint::Invalid().
+ */
+std::array<IntPoint, 2> track_nearest_edges(const IntPoint& start, const Point& direction, const SegMap& segmentation,
+                                            int max_distance = 40);
+
+/**
+ * @brief Track the nearest non-zero pixel on a cone defined by a start point, a
+ * direction and an angle.
+ *
+ * @param start The tip of the cone.
+ * @param direction The direction of the cone.
+ * @param angle The angle of the cone.
+ * @param segmentation An accessor to a 2D tensor of shape (H, W) containing a
+ * semantic segmentation.
+ * @param max_distance The maximum distance to track.
+ *
+ * @return The first point (label and position) both inside the cone and the
+ * segmentation. If no such point is found, return {0, IntPoint::Invalid()}.
+ */
+std::pair<int, IntPoint> track_nearest_branch(const IntPoint& start, const Point& direction, float angle,
+                                              float max_dist, const Tensor2DAcc<int>& branchMap);
 struct InterceptPoint {
     std::size_t curveID;
     int posInCurve;
     IntPoint point;
 };
-
-IntPoint track_nearest_edge(const IntPoint& start, const Point& direction, const Tensor2DAcc<bool>& segmentation,
-                            int max_distance = 40);
 
 enum class SearchStrategy { GlobalMinimum, FirstLocalMinimum, LastLocalMinimum, Bisection };
 std::tuple<int, float> find_closest_pixel(const CurveYX& curve, const Point& p, int start, int end,
@@ -144,17 +204,17 @@ std::tuple<std::vector<std::pair<int, Splits>>, torch::Tensor> branch_connexion_
  *              === BRANCH_FIXING.CPP ===
  **************************************************************************************/
 std::vector<std::array<std::tuple<Vector, float, IntPoint, IntPoint>, 2>> clean_branches_skeleton(
-    std::vector<CurveYX>& branchCurves, Tensor2DAcc<int>& branchesLabelMap, const Tensor2DAcc<bool>& segmentation,
+    std::vector<CurveYX>& branchCurves, Tensor2DAcc<int>& branchesLabelMap, const SegMap& segmentation,
     const GraphAdjList& adjacency, int maxRemovedLengthNode, int maxRemovedLengthEnd = -1,
     bool adaptativeTangent = false);
 
 std::vector<std::tuple<int, Vector, float, IntPoint, IntPoint>> clean_branch_skeleton_around_node(
     const std::vector<CurveYX>& branchCurves, int nodeID, const std::set<Edge>& node_adjacency,
-    const Tensor2DAcc<bool>& segmentation, int maxRemovedLength, bool adaptativeTangent);
+    const SegMap& segmentation, int maxRemovedLength, bool adaptativeTangent);
 
 std::tuple<int, Vector, float, IntPoint, IntPoint> clean_branch_skeleton_tip(const std::vector<CurveYX>& branchCurves,
                                                                              int branchID, bool startTermination,
-                                                                             const Tensor2DAcc<bool>& segmentation,
+                                                                             const SegMap& segmentation,
                                                                              int maxRemovedLength,
                                                                              bool adaptativeTangent);
 
@@ -171,11 +231,11 @@ void remove_small_spurs(float min_length, EdgeList& edgeList, std::vector<CurveY
                         std::vector<IntPoint>& nodeCoords, Tensor2DAcc<int>& labelMap);
 
 std::vector<Edge> find_spurs(const std::vector<CurveYX>& branchCurves, const EdgeList& edgeList,
-                             const Tensor2DAcc<bool>& segmentation, float min_length, const float calibre_factor,
+                             const SegMap& segmentation, float min_length, const float calibre_factor,
                              const float max_length = 100);
 
 float largest_node_calibre(const int nodeId, const GraphAdjList& adjacency, const std::vector<CurveYX>& branchesCurves,
-                           const Tensor2DAcc<bool>& segmentation);
+                           const SegMap& segmentation);
 
 bool is_valid_boundaries(const IntPoint& p, const std::array<IntPoint, 2>& boundaries);
 
@@ -209,7 +269,7 @@ bool is_valid_boundaries(const IntPoint& p, const std::array<IntPoint, 2>& bound
  */
 std::tuple<std::vector<CurveYX>, std::vector<Sizes>, std::vector<CurveTangents>, std::vector<Scalars>,
            std::vector<IntPointPairs>, std::vector<Scalars>, std::vector<Sizes>, std::vector<BSpline>>
-extract_branches_geometry(std::vector<CurveYX>& branch_curves, const Tensor2DAcc<bool>& segmentation,
+extract_branches_geometry(std::vector<CurveYX>& branch_curves, const SegMap& segmentation,
                           std::map<std::string, double> options = {}, bool assume_contiguous = false);
 
 std::tuple<BSpline, double> bspline_regression(const CurveYX& curve, const CurveTangents& tangents,
